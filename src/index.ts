@@ -23,7 +23,7 @@ import { adminRouter, createSession } from './admin.js';
 import { resetClients } from './wp.js';
 import { runWith, type Ctx } from './context.js';
 import { finishSso, SsoError, startSso } from './sso.js';
-import { authorizeUrl, discover, newConnectState, peekConnectState, publicHttps, safeReturn, takeConnectState, verifyCredentials } from './connect.js';
+import { authorizeUrl, confirmToBridge, discover, newConnectState, peekConnectState, publicHttps, revokeIssuedPassword, safeReturn, takeConnectState, verifyCredentials } from './connect.js';
 
 initDb();
 initWorkspaces();
@@ -95,7 +95,7 @@ const ssoLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 40, standardHead
 
 app.get('/sso/start', ssoLimiter, (req, res) => {
   const site = siteByUrl(String(req.query.site ?? ''));
-  if (!site) return void res.redirect(303, `/admin/login?err=${encodeURIComponent('Diese Seite ist nicht mit dem Server verbunden. Bitte zuerst im WordPress-Plugin verbinden.')}`);
+  if (!site) return void res.redirect(303, `/admin/login?err=${encodeURIComponent('Diese Seite ist auf dem MCP-Server nicht verbunden. Bitte im WordPress-Plugin unter „Code & Blocks MCP → Verbindung“ verbinden. Zeigt das Plugin trotzdem „Verbunden“, dort die Verbindung trennen und neu verbinden.')}`);
   startSso(res, site, { purpose: 'portal' });
 });
 
@@ -117,7 +117,10 @@ app.get('/sso/callback', ssoLimiter, async (req, res) => {
 });
 
 // ---------- connect a site with a customer's connection code (from the plugin) ----------
-const connectLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: 'Zu viele Versuche. Bitte in 15 Minuten erneut.' });
+// Wrong codes count (brute force); successful starts do not, so retrying a connection is not punished.
+const connectLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, skipSuccessfulRequests: true, message: 'Zu viele falsche Codes. Bitte in 15 Minuten erneut versuchen.' });
+// Confirm and callback carry an unguessable one-time state; this only stops floods.
+const connectStepLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false, message: 'Zu viele Anfragen. Bitte in 15 Minuten erneut versuchen.' });
 const CONNECT_COOKIE = 'cbmcp_connect';
 const readCookie = (req: Request, name: string) => {
   for (const part of (req.headers.cookie ?? '').split(';')) {
@@ -162,7 +165,7 @@ app.post('/connect/start', connectLimiter, express.urlencoded({ extended: false,
   );
 });
 
-app.post('/connect/confirm', connectLimiter, express.urlencoded({ extended: false, limit: '2kb' }), (req, res) => {
+app.post('/connect/confirm', connectStepLimiter, express.urlencoded({ extended: false, limit: '2kb' }), (req, res) => {
   const id = String(req.body.state ?? '');
   const st = peekConnectState(id);
   const binding = readCookie(req, CONNECT_COOKIE);
@@ -172,7 +175,7 @@ app.post('/connect/confirm', connectLimiter, express.urlencoded({ extended: fals
   res.redirect(303, authorizeUrl({ url: st.url, authUrl: st.authUrl, restBase: st.restBase }, `${config.publicUrl}/connect/callback?state=${id}`));
 });
 
-app.get('/connect/callback', connectLimiter, async (req, res) => {
+app.get('/connect/callback', connectStepLimiter, async (req, res) => {
   const st = takeConnectState(String(req.query.state ?? ''));
   const binding = readCookie(req, CONNECT_COOKIE);
   res.clearCookie(CONNECT_COOKIE, { path: '/connect' });
@@ -184,20 +187,29 @@ app.get('/connect/callback', connectLimiter, async (req, res) => {
     }
     res.status(ok ? 200 : 400).send(page(ok ? 'Verbunden' : 'Verbinden nicht möglich', `<p>${escHtml(msg)}</p>`));
   };
-  if (!st || !binding || binding !== st.binding) return void done(false, 'Die Verbindungsanfrage ist abgelaufen oder wurde in einem anderen Browser gestartet. Bitte erneut verbinden.');
-  if (req.query.rejected || req.query.success === 'false') return void done(false, 'Die Verbindung wurde in WordPress abgelehnt.');
   const user = String(req.query.user_login ?? '');
   const password = String(req.query.password ?? '');
-  if (!user || !password) return void done(false, 'WordPress hat keine Zugangsdaten zurückgegeben.');
+  // Any failure after WordPress issued a password: remove it again, so nothing unused stays on the site.
+  const fail = async (msg: string) => {
+    const revoked = st && user && password ? await revokeIssuedPassword(st.url, user, password, st.restBase) : false;
+    console.warn(`[connect] failed${st ? ` for ${new URL(st.url).hostname}` : ''}: ${msg}${revoked ? ' (issued password revoked)' : ''}`);
+    done(false, msg);
+  };
+  if (!st) return void (await fail('Die Verbindungsanfrage ist abgelaufen (nach 20 Minuten). Bitte im Plugin erneut auf „Verbinden“ klicken.'));
+  if (!binding || binding !== st.binding) return void (await fail('Die Verbindung wurde in einem anderen Browser begonnen, als sie bestätigt wurde. Bitte den ganzen Vorgang im selben Browser wiederholen.'));
+  if (req.query.rejected || req.query.success === 'false') return void done(false, 'Die Verbindung wurde in WordPress abgelehnt.');
+  if (!user || !password) return void (await fail('WordPress hat keine Zugangsdaten zurückgegeben.'));
   try {
     await verifyCredentials(st.url, user, password, st.restBase);
     const actor = `${user}@${new URL(st.url).hostname} (WordPress)`;
     const id = upsertSite(st.workspaceId, { url: st.url, user, appPassword: password, name: st.name, restBase: st.restBase });
     runWith({ workspaceId: st.workspaceId, role: 'customer', actor, via: 'ui' }, () => record({ site: id, tool: 'connect_site', kind: 'change', status: 'ok', summary: `Seite verbunden (${user})`, source: 'ui' }));
     logAccess({ workspaceId: st.workspaceId, actor, action: 'seite_verbunden', ip: req.ip, detail: st.url });
+    await confirmToBridge(st.url, user, password, st.restBase, st.workspaceName ?? '');
+    console.log(`[connect] ${new URL(st.url).hostname} connected to account ${st.workspaceId}`);
     done(true, 'Die Seite ist jetzt mit dem MCP-Server verbunden.');
   } catch (e) {
-    done(false, e instanceof SiteConflictError ? e.message : (e as Error).message);
+    await fail(e instanceof SiteConflictError ? e.message : (e as Error).message);
   }
 });
 

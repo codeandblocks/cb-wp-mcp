@@ -8,6 +8,10 @@
 .cbmcp-status { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px; margin: 0 0 12px; }
 .cbmcp-status.ok { color: #1a7f37; }
 .cbmcp-status.off { color: #8a8a8a; }
+.cbmcp-status.warn { color: #9a6700; }
+.cbmcp-steps { margin: 0 0 12px 1.4em; }
+.cbmcp-steps li { margin-bottom: 8px; line-height: 1.5; }
+.cbmcp-howto { border-left: 4px solid #2271b1; }
 .cbmcp-label { display: block; font-weight: 600; margin-bottom: 6px; }
 .cbmcp-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .cbmcp-inline { display: inline-block; margin: 10px 0 0; }

@@ -177,6 +177,38 @@ test('connecting needs a confirmation in the same browser', async () => {
   assert.equal(r.status, 400);
 });
 
+test('the plugin learns that the server stored the connection', async () => {
+  assert.equal(wpA.state.link?.server, SERVER);
+  assert.equal(wpA.state.link?.account, 'Kunde Alpha');
+});
+
+test('a connection that breaks off removes the password WordPress issued', async () => {
+  const before = wpA.state.revoked;
+  const b = browser();
+  let res = await b.form(`${SERVER}/connect/start`, { site: wpA.base, code: ctx.codes.a });
+  const state = (await res.text()).match(/name="state" value="([^"]+)"/)[1];
+  res = await b.form(`${SERVER}/connect/confirm`, { state });
+  const success = new URL(new URL(res.headers.get('location')).searchParams.get('success_url'));
+  success.searchParams.set('user_login', 'anna');
+  success.searchParams.set('password', 'aaaa bbbb cccc');
+  // WordPress sends the password back to a different browser
+  res = await browser().req(success.href);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /anderen Browser/);
+  assert.equal(wpA.state.revoked, before + 1, 'issued password is revoked again');
+});
+
+test('operator can create a connection code for the own account', async () => {
+  const html = await (await owner.form(`${SERVER}/admin/sites/code`, { csrf: await ownerCsrf() })).text();
+  const code = html.match(/<code id="code">([^<]+)<\/code>/)?.[1];
+  assert.ok(code, html.slice(0, 500));
+  assert.match(html, /Verbinden/);
+  const res = await browser().form(`${SERVER}/connect/start`, { site: wpB.base, code });
+  assert.equal(res.status, 409, 'site of a customer cannot be pulled into the own account');
+  const ok = await browser().form(`${SERVER}/connect/start`, { site: 'http://127.0.0.1:9', code });
+  assert.notEqual(ok.status, 403, 'code is accepted');
+});
+
 test('WordPress REST redirects to another host are blocked', async () => {
   const before = internalHits;
   const r = await call(ctx.tokens.a, 'rest_request', { path: '/wp/v2/redirect-test' });

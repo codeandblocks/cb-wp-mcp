@@ -2,6 +2,20 @@
 
 Code & Blocks WordPress MCP · Code & Blocks by Marijan
 
+## 1.3.2
+
+Verbinden verständlicher und robuster. Plugin 1.3.1.
+
+- **Plugin erklärt den Ablauf:** Schritt-für-Schritt-Anleitung, solange die Seite nicht verbunden ist (woher der Code kommt, was beim Verbinden passiert). Nach dem Verbinden eine Anleitung für Claude mit Kopier-Knopf für die Connector-Adresse.
+- **Ehrlicher Status im Plugin:** „Verbunden“ erst, wenn der Server die Verbindung bestätigt hat oder das Anwendungspasswort benutzt. Sonst „Nicht fertig verbunden“ mit Knopf „Freigabe entfernen“. Bisher zeigte das Plugin „Verbunden“, auch wenn der Server die Verbindung nie übernommen hatte.
+- **Server bestätigt die Verbindung an das Plugin** (`cbmcp/v1/link/set`) und meldet das Trennen (`cbmcp/v1/link/clear`). Ältere Plugins ignorieren das.
+- **Aufräumen bei Fehlern:** Bricht das Verbinden ab, nachdem WordPress ein Anwendungspasswort ausgestellt hat, widerruft der Server es sofort wieder. Fehler stehen jetzt im Container-Log (`[connect] failed …`).
+- **Klarere Fehlermeldungen** beim Verbinden (abgelaufen, anderer Browser) und beim Anmelden einer nicht verbundenen Seite.
+- **Verbindungscode für eigene Seiten:** Im Portal unter Seiten kann jedes Konto, auch das eigene des Betreibers, einen Code für das Plugin erzeugen.
+- **Fertige Nachricht für Kunden:** Beim Anlegen eines Kunden gibt es eine kopierbare Anleitung mit Server-Adresse und Code.
+- **Rate-Limit:** Beim Verbinden zählen nur falsche Codes. Bisher war nach drei Versuchen für 15 Minuten Schluss.
+- **Tests:** 35.
+
 ## 1.3.1
 
 Sicherheitsupdate. Plugin bleibt bei 1.3.0.

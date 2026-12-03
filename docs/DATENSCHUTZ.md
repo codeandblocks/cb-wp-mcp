@@ -1,6 +1,6 @@
 # Datenschutz: Code & Blocks WordPress MCP
 
-Autor: Code & Blocks by Marijan · Stand: Version 1.3.1
+Autor: Code & Blocks by Marijan · Stand: Version 1.3.2
 
 Diese Beschreibung dient als Grundlage für den Auftragsverarbeitungsvertrag (Art. 28 DSGVO) mit Kunden und für das Verzeichnis der Verarbeitungstätigkeiten (Art. 30 Abs. 2 DSGVO). Sie ersetzt keine Rechtsberatung. Vertragstexte bitte rechtlich prüfen lassen.
 
@@ -73,7 +73,7 @@ Daten im WordPress-Plugin (Backups von Dateien und Meta-Feldern, Aktivität, Sni
 - Sicherung des Volumes `/data` (vom Betreiber einzurichten, z. B. Volume-Sicherung in Coolify, verschlüsselt und an einem anderen Ort).
 
 **Verfahren zur Überprüfung**
-- Automatische Tests für Kundentrennung, Schutz vor internen Adressen, Freigaben, Pseudonymisierung, Betreiber-Ansicht und Löschung (`npm test`, 32 Tests).
+- Automatische Tests für Kundentrennung, Schutz vor internen Adressen, Freigaben, Pseudonymisierung, Betreiber-Ansicht und Löschung (`npm test`, 35 Tests).
 - Regelmäßige Updates der Abhängigkeiten (`npm audit`) und des Basis-Images.
 
 ---

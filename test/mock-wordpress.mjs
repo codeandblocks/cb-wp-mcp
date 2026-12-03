@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 
 export function startMockWordPress({ port, name, user, password, serverUrl, internalUrl }) {
   const auth = 'Basic ' + Buffer.from(`${user}:${password.replace(/\s/g, '')}`).toString('base64');
-  const state = { revoked: 0, writes: [], activity: [], ssoCodes: new Map(), appPasswords: [{ uuid: 'u1', app_id: '6f1c3c2e-6c2b-4e43-9d8f-2a9c0b5d7e11', name: 'Code & Blocks MCP' }] };
+  const state = { revoked: 0, writes: [], activity: [], link: null, ssoCodes: new Map(), appPasswords: [{ uuid: 'u1', app_id: '6f1c3c2e-6c2b-4e43-9d8f-2a9c0b5d7e11', name: 'Code & Blocks MCP', created: '2026-01-01T00:00:00' }] };
   const base = `http://127.0.0.1:${port}`;
   const server = http.createServer((req, res) => {
     let body = '';
@@ -48,6 +48,14 @@ export function startMockWordPress({ port, name, user, password, serverUrl, inte
         state.ssoCodes.delete(j.code);
         if (!st) return send(400, { code: 'cbmcp_sso_expired', message: 'expired' });
         return send(200, { user_login: `admin-${name}`, display_name: `Admin ${name}`, state: st, manage_options: true });
+      }
+      if (p === '/cbmcp/v1/link/set') {
+        state.link = j;
+        return send(200, { linked: true });
+      }
+      if (p === '/cbmcp/v1/link/clear') {
+        state.link = null;
+        return send(200, { linked: false });
       }
       if (p === '/cbmcp/v1/activity/log') {
         state.activity.push(j);

@@ -65,13 +65,44 @@ export function authorizeUrl(d: Discovered, callback: string): string {
 
 /** Checks the credentials WordPress sent back. Returns a warning (or '') or throws. */
 export async function verifyCredentials(url: string, user: string, password: string, restBase?: string): Promise<string> {
-  const probe = new WPClient({ id: 'probe', url, user, appPassword: password.replace(/\s+/g, ''), restBase: restBase ?? `${url}/wp-json` });
+  const probe = probeClient(url, user, password, restBase);
   try {
     const me = (await probe.get('/wp/v2/users/me', { context: 'edit', _fields: 'id,capabilities' })).data as any;
     if (!me?.capabilities?.manage_options) return 'Hinweis: Dieser Benutzer ist kein Administrator. Plugins, Themes, Dateien und Einstellungen sind damit nicht möglich.';
     return '';
   } catch (e) {
     throw new Error(`Zugangsdaten erhalten, aber die Anmeldung an der REST API schlägt fehl: ${(e as Error).message}`);
+  }
+}
+
+const probeClient = (url: string, user: string, password: string, restBase?: string) =>
+  new WPClient({ id: 'probe', url, user, appPassword: password.replace(/\s+/g, ''), restBase: restBase ?? `${url}/wp-json` });
+
+/**
+ * The connection failed after WordPress issued a password: remove that password again,
+ * so no unused credential stays behind on the site. Best effort.
+ */
+export async function revokeIssuedPassword(url: string, user: string, password: string, restBase?: string): Promise<boolean> {
+  try {
+    const wp = probeClient(url, user, password, restBase);
+    const list = ((await wp.get('/wp/v2/users/me/application-passwords')).data as any[]) ?? [];
+    const ours = list
+      .filter((p) => p.app_id === APP_PASSWORD_ID || p.name === APP_PASSWORD_NAME)
+      .sort((a, b) => String(b.created ?? '').localeCompare(String(a.created ?? '')));
+    if (!ours[0]) return false;
+    await wp.delete(`/wp/v2/users/me/application-passwords/${ours[0].uuid}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Tell the bridge plugin (1.3.1+) that the server stored the connection. Older plugins answer 404, which is fine. */
+export async function confirmToBridge(url: string, user: string, password: string, restBase: string | undefined, account: string): Promise<void> {
+  try {
+    await probeClient(url, user, password, restBase).request('POST', '/cbmcp/v1/link/set', { body: { server: config.publicUrl, account }, timeoutMs: 10_000 });
+  } catch {
+    /* plugin missing or older – the plugin then falls back to "password was used" */
   }
 }
 

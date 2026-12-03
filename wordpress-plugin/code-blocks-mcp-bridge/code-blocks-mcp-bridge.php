@@ -3,7 +3,7 @@
  * Plugin Name:       Code & Blocks MCP Bridge
  * Plugin URI:        https://github.com/
  * Description:       Verbindet WordPress mit einem Code & Blocks MCP-Server: Verbindung per Code, Anmeldung am Portal mit WordPress, Dateien, Page-Builder- und SEO-Felder, Snippets, Backups, Aktivitätsprotokoll, Live-Hinweise und Updates. Nur für Administratoren.
- * Version:           1.3.0
+ * Version:           1.3.1
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Code & Blocks by Marijan
@@ -23,7 +23,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CBMCP_VERSION', '1.3.0' );
+define( 'CBMCP_VERSION', '1.3.1' );
 define( 'CBMCP_FILE', __FILE__ );
 
 require_once __DIR__ . '/includes/class-cbmcp-settings.php';
@@ -70,6 +70,8 @@ final class CBMCP_Bridge {
 		};
 
 		$r( '/info', 'GET', 'route_info' );
+		$r( '/link/set', 'POST', 'route_link_set' );
+		$r( '/link/clear', 'POST', 'route_link_clear' );
 
 		$r( '/files/list', 'GET', 'route_files_list' );
 		$r( '/files/read', 'GET', 'route_files_read' );
@@ -317,6 +319,35 @@ final class CBMCP_Bridge {
 			'db_prefix'        => $GLOBALS['wpdb']->prefix,
 			'active_plugins'   => (array) get_option( 'active_plugins', array() ),
 		);
+	}
+
+	/**
+	 * The MCP server confirms that it stored this connection (called right after connecting).
+	 * Only the confirmation is stored here, never a credential.
+	 */
+	public static function route_link_set( WP_REST_Request $req ) {
+		$server  = esc_url_raw( (string) $req->get_param( 'server' ) );
+		$account = sanitize_text_field( (string) $req->get_param( 'account' ) );
+		if ( ! $server || 0 !== strpos( $server, 'https://' ) ) {
+			return new WP_Error( 'cbmcp_bad_server', 'server must be an https URL', array( 'status' => 400 ) );
+		}
+		update_option(
+			'cbmcp_link',
+			array(
+				'server'  => untrailingslashit( $server ),
+				'account' => mb_substr( $account, 0, 120 ),
+				'user_id' => get_current_user_id(),
+				'time'    => time(),
+			),
+			false
+		);
+		return array( 'linked' => true );
+	}
+
+	/** The MCP server removed this site (disconnect or account deletion). */
+	public static function route_link_clear() {
+		delete_option( 'cbmcp_link' );
+		return array( 'linked' => false );
 	}
 
 	// ------------------------------------------------------------------

@@ -20,7 +20,7 @@ import * as ws from './workspaces.js';
 import * as activity from './activity.js';
 import * as approvals from './approvals.js';
 import { deleteSkill, loadSkills, saveSkill } from './extras.js';
-import { APP_PASSWORD_ID, APP_PASSWORD_NAME, authorizeUrl, discover, newConnectState, publicHttps, safeReturn, takeConnectState, verifyCredentials } from './connect.js';
+import { APP_PASSWORD_ID, APP_PASSWORD_NAME, authorizeUrl, confirmToBridge, discover, newConnectState, publicHttps, revokeIssuedPassword, safeReturn, takeConnectState, verifyCredentials } from './connect.js';
 import { disableOwnerTotp, enableOwnerTotp, newTotpSecret, ownerTotpEnabled, ownerTotpSecret, totpQrSvg, verifyTotp } from './totp.js';
 import { maskText } from './pii.js';
 import { keyInDataVolume, safeEqual } from './crypto.js';
@@ -229,6 +229,7 @@ function accessTable(list: activity.AccessEntry[], withWs: boolean) {
     geloescht: 'Konto gelöscht',
     seite_verbunden: 'Seite verbunden',
     seite_getrennt: 'Seite getrennt',
+    code_erzeugt: 'Verbindungscode erzeugt',
     grenzen_geaendert: 'Grenzen geändert',
     '2fa': 'Zwei-Faktor-Anmeldung geändert',
   };
@@ -299,6 +300,15 @@ function load(id,refresh){
 function cbAll(refresh){document.querySelectorAll('[data-upd]').forEach(function(c){load(c.getAttribute('data-upd'),refresh)});}
 cbAll(false);`;
 
+/** Tell the bridge plugin (1.3.1+) that the server no longer holds this site. Best effort. */
+async function clearBridgeLink(siteId: string) {
+  try {
+    await getClient(siteId).post('/cbmcp/v1/link/clear');
+  } catch {
+    /* site unreachable or older plugin */
+  }
+}
+
 // ---------- workspace deletion ----------
 
 async function deleteWorkspace(wsId: string, actor: string, provider: AuthProvider) {
@@ -310,6 +320,7 @@ async function deleteWorkspace(wsId: string, actor: string, provider: AuthProvid
     for (const s of sites) {
       try {
         const wp = getClient(s.id);
+        await clearBridgeLink(s.id);
         const list = (await wp.get('/wp/v2/users/me/application-passwords')).data as any[];
         for (const p of list.filter((p) => p.app_id === APP_PASSWORD_ID || p.name === APP_PASSWORD_NAME)) await wp.delete(`/wp/v2/users/me/application-passwords/${p.uuid}`);
         revoked.push(s.url);
@@ -485,7 +496,8 @@ ${
 <div class="field"><label for="url">Adresse der WordPress-Seite</label><input id="url" type="url" name="url" placeholder="https://deine-seite.at" required></div>
 <div class="field"><label for="name">Name (optional)</label><input id="name" type="text" name="name"></div>
 <button class="primary">Weiter zu WordPress</button>
-<p class="muted small">Du bestätigst die Verbindung in WordPress als Administrator. WordPress erstellt dabei ein Anwendungspasswort, das verschlüsselt auf diesem Server gespeichert wird. Tipp: Im Plugin „Code &amp; Blocks MCP Bridge“ geht das auch direkt.</p></form></div>
+<p class="muted small">Du bestätigst die Verbindung in WordPress als Administrator. WordPress erstellt dabei ein Anwendungspasswort, das verschlüsselt auf diesem Server gespeichert wird. Alternativ verbindest du die Seite direkt im Plugin „Code &amp; Blocks MCP Bridge“ mit dem Verbindungscode unten.</p></form></div>
+${codeCard(req)}
 <div class="card"><h2>Verbundene Seiten</h2>${
           sites.length
             ? `<table><thead><tr><th>Seite</th><th>Benutzer</th><th>Status</th><th></th></tr></thead><tbody>${sites
@@ -498,6 +510,27 @@ ${
         }</div><script>${STATUS_JS}</script>`,
       ),
     );
+  });
+
+  const codeCard = (req: Request) => {
+    const w = ws.getWorkspace(session(req)!.workspaceId);
+    if (!w) return '';
+    return `<div class="card"><h2>Verbindungscode für das Plugin</h2><p class="small muted">Mit diesem Code verbindest du Seiten direkt im WordPress-Plugin (Code &amp; Blocks MCP → Verbindung) mit diesem Konto. ${w.codeHint ? `Aktiv (endet auf <code>${esc(w.codeHint)}</code>). Der Code wird nur beim Erzeugen angezeigt.` : 'Derzeit ist kein Code aktiv.'}</p><div class="row">
+<form method="post" action="/admin/sites/code">${csrfField(req)}<button class="sm">${w.codeHint ? 'Neuen Code erzeugen' : 'Code erzeugen'}</button></form>
+${w.codeHint ? `<form method="post" action="/admin/sites/code/off">${csrfField(req)}<button class="sm">Code deaktivieren</button></form>` : ''}</div></div>`;
+  };
+
+  r.post('/sites/code', (req, res) => {
+    const s = session(req)!;
+    const code = ws.rotateConnectCode(s.workspaceId);
+    activity.logAccess({ workspaceId: s.workspaceId, actor: s.actor, action: 'code_erzeugt', ip: req.ip });
+    res.send(layout(req, 'Verbindungscode', `<h1>Verbindungscode</h1>${codeBox(code, true)}<p><a class="btn" href="/admin/sites">Zurück zu den Seiten</a></p>`));
+  });
+
+  r.post('/sites/code/off', (req, res) => {
+    const s = session(req)!;
+    ws.disableConnectCode(s.workspaceId);
+    back(res, '/admin/sites', 'Verbindungscode deaktiviert.');
   });
 
   const startConnect = async (req: Request, res: Response, url: string, name?: string, returnUrl?: string) => {
@@ -544,17 +577,16 @@ ${
     const password = String(req.query.password ?? '');
     if (!user || !password) return back(res, '/admin/sites', 'WordPress hat keine Zugangsdaten zurückgegeben.', 'err');
     let warn = '';
-    try {
-      warn = await verifyCredentials(st.url, user, password, st.restBase);
-    } catch (e) {
-      return back(res, '/admin/sites', (e as Error).message, 'err');
-    }
     let id: string;
     try {
+      warn = await verifyCredentials(st.url, user, password, st.restBase);
       id = ws.upsertSite(s.workspaceId, { url: st.url, user, appPassword: password, name: st.name, restBase: st.restBase });
     } catch (e) {
+      const revoked = await revokeIssuedPassword(st.url, user, password, st.restBase);
+      console.warn(`[connect] failed for ${new URL(st.url).hostname}: ${(e as Error).message}${revoked ? ' (issued password revoked)' : ''}`);
       return back(res, '/admin/sites', (e as Error).message, 'err');
     }
+    await confirmToBridge(st.url, user, password, st.restBase, ws.getWorkspace(s.workspaceId)?.name ?? '');
     activity.record({ site: id, tool: 'connect_site', kind: 'change', status: 'ok', summary: `Seite verbunden (${user})`, source: 'ui' });
     activity.logAccess({ workspaceId: s.workspaceId, actor: s.actor, action: 'seite_verbunden', ip: req.ip, detail: st.url });
     if (st.returnUrl) {
@@ -601,6 +633,7 @@ ${x.default ? '' : `<form method="post" action="/admin/sites/${esc(x.id)}/defaul
     const x = ws.getSite(String(req.params.id));
     if (!x) return back(res, '/admin/sites', 'Seite nicht gefunden.', 'err');
     let note = '';
+    await clearBridgeLink(x.id);
     if (req.body.revoke) {
       try {
         const wp = getClient(x.id);
@@ -903,7 +936,7 @@ ${
         'Kunden',
         `<h1>Kunden</h1><p class="lead">Jeder Kunde hat einen eigenen, abgeschotteten Bereich mit eigenen Seiten, Keys, Tokens und Protokollen.</p>
 <form class="card" method="post" action="/admin/customers">${csrfField(req)}<h2>Neuen Kunden anlegen</h2><div class="row"><input type="text" name="name" placeholder="Name des Kunden" required style="max-width:360px"><button class="primary">Anlegen</button></div>
-<p class="small muted">Danach bekommst du einen Verbindungscode. Der Kunde trägt ihn mit der Server-Adresse im Plugin ein und klickt „Verbinden“.</p></form>
+<p class="small muted">Danach bekommst du einen Verbindungscode und eine fertige Nachricht für den Kunden. Der Kunde trägt Code und Server-Adresse im Plugin ein und klickt „Verbinden“. Für deine eigenen Seiten erzeugst du einen Code in der Ansicht „intern“ unter Seiten, oder du verbindest sie dort direkt mit der Adresse.</p></form>
 <div class="card"><h2>Alle Kunden</h2>${
           list.length
             ? `<table><thead><tr><th>Kunde</th><th>Seiten</th><th>Letzte Aktivität</th><th>Grenzen</th><th></th></tr></thead><tbody>${list
@@ -919,9 +952,28 @@ ${deletions.length ? `<div class="card"><h2>Löschnachweise</h2><table><thead><t
     );
   });
 
-  const codeBox = (code: string) =>
+  const codeBox = (code: string, own = false) =>
     `<div class="flash warn"><strong>Verbindungscode – nur jetzt sichtbar:</strong><div class="copy" style="margin-top:8px"><code id="code">${esc(code)}</code><button type="button" class="sm" onclick="navigator.clipboard.writeText(document.getElementById('code').textContent);this.textContent='Kopiert'">Kopieren</button></div>
-<p class="small" style="margin:8px 0 0">Dem Kunden schicken: Server-Adresse <code>${esc(config.publicUrl)}</code> und diesen Code. Im Plugin unter „Code &amp; Blocks MCP → Verbindung“ eintragen und „Verbinden“ klicken.</p></div>`;
+<p class="small" style="margin:8px 0 0">${own ? 'Im Plugin „Code &amp; Blocks MCP → Verbindung“ die Server-Adresse' : 'Dem Kunden schicken: Server-Adresse'} <code>${esc(config.publicUrl)}</code> und diesen Code${own ? ' eintragen und „Verbinden“ klicken. Der Code gilt für alle Seiten dieses Kontos, bis du einen neuen erzeugst. Anleitung zum Weitergeben:' : '. Am einfachsten mit der fertigen Nachricht:'}</p>
+<textarea id="invite" readonly rows="12" style="width:100%;margin-top:8px;font-family:inherit">${esc(inviteText(code))}</textarea>
+<div class="row" style="margin-top:8px"><button type="button" class="sm" onclick="navigator.clipboard.writeText(document.getElementById('invite').value);this.textContent='Kopiert'">Nachricht kopieren</button></div></div>`;
+
+  const inviteText = (code: string) =>
+    [
+      'Hallo,',
+      '',
+      'so verbindest du deine WordPress-Seite mit dem MCP-Server von Code & Blocks:',
+      '',
+      '1. Plugin „Code & Blocks MCP Bridge“ installieren und aktivieren.',
+      '2. In WordPress links auf „Code & Blocks MCP“ → Reiter „Verbindung“.',
+      `3. Adresse des MCP-Servers: ${config.publicUrl}`,
+      `4. Verbindungscode: ${code}`,
+      '5. „Verbinden“ klicken, auf der nächsten Seite prüfen, ob dein Name angezeigt wird, und bestätigen.',
+      '6. Zurück in WordPress die Freigabe für „Code & Blocks MCP“ genehmigen.',
+      '',
+      'Danach steht im Plugin „Verbunden“. Dort findest du auch die Anleitung, wie du Claude verbindest.',
+      'Bitte den Code nicht weitergeben. Er verbindet Seiten mit deinem Konto.',
+    ].join('\n');
 
   r.post('/customers', ownerOnly, (req, res) => {
     const name = String(req.body.name ?? '').trim();

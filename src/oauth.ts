@@ -196,7 +196,7 @@ ${totp ? '<label for="otp">Code aus der Authenticator-App</label><input id="otp"
     const { client, params, error } = this.parseForm(req);
     if (!client || !params) return void res.status(400).send(error);
     const site = siteByUrl(String(req.body.site ?? ''));
-    if (!site) return void res.status(404).send(this.loginPage(client, params, 'Diese Seite ist nicht mit dem Server verbunden. Bitte zuerst im WordPress-Plugin unter „Code & Blocks MCP → Verbindung“ verbinden.'));
+    if (!site) return void res.status(404).send(this.loginPage(client, params, 'Diese Seite ist auf dem MCP-Server nicht verbunden. Bitte im WordPress-Plugin unter „Code & Blocks MCP → Verbindung“ verbinden. Zeigt das Plugin trotzdem „Verbunden“, dort die Verbindung trennen und neu verbinden.'));
     const id = randomToken(16);
     this.pending.set(id, { clientId: client.client_id, params, expires: Date.now() + 10 * 60 * 1000 });
     startSso(res, site, { purpose: 'oauth', ref: id });

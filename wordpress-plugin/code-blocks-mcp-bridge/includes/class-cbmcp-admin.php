@@ -151,8 +151,37 @@ final class CBMCP_Admin {
 				$n++;
 			}
 		}
+		delete_option( 'cbmcp_link' );
 		/* translators: %d: number of revoked passwords */
 		self::back( 'connection', sprintf( __( 'Verbindung getrennt (%d Anwendungspasswort(e) widerrufen).', 'cb-mcp-bridge' ), $n ) );
+	}
+
+	/** Step-by-step explanation shown until the site is connected. */
+	private static function card_how_to_connect() {
+		echo '<div class="cbmcp-card cbmcp-howto"><h2>' . esc_html__( 'So verbindest du diese Seite', 'cb-mcp-bridge' ) . '</h2>';
+		echo '<ol class="cbmcp-steps">';
+		echo '<li><strong>' . esc_html__( 'Verbindungscode besorgen.', 'cb-mcp-bridge' ) . '</strong> ' . esc_html__( 'Du bekommst die Adresse des MCP-Servers und einen Code (CBX-XXXX-XXXX-XXXX) von deinem Betreuer. Der Code legt fest, zu welchem Konto die Seite gehört.', 'cb-mcp-bridge' ) . '</li>';
+		echo '<li><strong>' . esc_html__( 'Unten eintragen und „Verbinden“ klicken.', 'cb-mcp-bridge' ) . '</strong></li>';
+		echo '<li><strong>' . esc_html__( 'Konto prüfen.', 'cb-mcp-bridge' ) . '</strong> ' . esc_html__( 'Der Server zeigt, mit welchem Konto die Seite verbunden wird. Stimmt der Name, bestätigst du.', 'cb-mcp-bridge' ) . '</li>';
+		echo '<li><strong>' . esc_html__( 'Zugriff in WordPress genehmigen.', 'cb-mcp-bridge' ) . '</strong> ' . esc_html__( 'WordPress fragt, ob „Code & Blocks MCP“ ein Anwendungspasswort bekommen darf. Mit „Ja, ich genehmige diese Verbindung“ bestätigen.', 'cb-mcp-bridge' ) . '</li>';
+		echo '<li><strong>' . esc_html__( 'Fertig.', 'cb-mcp-bridge' ) . '</strong> ' . esc_html__( 'Du landest wieder hier, oben steht „Verbunden“. Danach zeigt dir diese Seite, wie du Claude verbindest.', 'cb-mcp-bridge' ) . '</li>';
+		echo '</ol>';
+		echo '<p class="description">' . esc_html__( 'Du betreibst den MCP-Server selbst? Codes für Kunden erzeugst du im Portal unter „Kunden“, einen Code für deine eigenen Seiten unter „Seiten“.', 'cb-mcp-bridge' ) . '</p>';
+		echo '</div>';
+	}
+
+	/** How to add the server to Claude, shown once the site is connected. */
+	private static function card_connect_claude( $server ) {
+		$mcp = $server . '/mcp';
+		echo '<div class="cbmcp-card"><h2>' . esc_html__( 'Claude verbinden', 'cb-mcp-bridge' ) . '</h2>';
+		echo '<ol class="cbmcp-steps">';
+		echo '<li>' . esc_html__( 'In Claude die Einstellungen öffnen und unter „Konnektoren“ einen eigenen Konnektor hinzufügen.', 'cb-mcp-bridge' ) . '</li>';
+		echo '<li>' . esc_html__( 'Als Adresse eintragen:', 'cb-mcp-bridge' ) . ' <code id="cbmcp-mcp-url">' . esc_html( $mcp ) . '</code> <button type="button" class="button button-small" onclick="navigator.clipboard.writeText(document.getElementById(\'cbmcp-mcp-url\').textContent);this.textContent=\'' . esc_js( __( 'Kopiert', 'cb-mcp-bridge' ) ) . '\'">' . esc_html__( 'Kopieren', 'cb-mcp-bridge' ) . '</button></li>';
+		echo '<li>' . esc_html__( '„Verbinden“ klicken. Es öffnet sich die Anmeldung des Servers: die Adresse dieser Seite eingeben und „Mit WordPress anmelden“.', 'cb-mcp-bridge' ) . '</li>';
+		echo '<li>' . esc_html__( 'Fertig. Claude sieht alle Seiten deines Kontos und arbeitet mit den Rechten des Benutzers, der die Seite verbunden hat.', 'cb-mcp-bridge' ) . '</li>';
+		echo '</ol>';
+		echo '<p class="description">' . esc_html__( 'Anmelden können sich nur WordPress-Administratoren.', 'cb-mcp-bridge' ) . '</p>';
+		echo '</div>';
 	}
 
 	public static function snippet_action() {
@@ -244,33 +273,77 @@ final class CBMCP_Admin {
 		return esc_html( wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) $ts ) );
 	}
 
+	/**
+	 * Connection state as seen from this site.
+	 * connected: the server confirmed the connection (link) or has used the application password.
+	 * pending:   WordPress issued an application password, but the server never used it
+	 *            (the connection broke off before the server could store it).
+	 *
+	 * @return string connected|pending|none
+	 */
+	public static function connection_state( array $conns ) {
+		$link = get_option( 'cbmcp_link' );
+		if ( ! $conns ) {
+			if ( $link ) {
+				delete_option( 'cbmcp_link' );
+			}
+			return 'none';
+		}
+		if ( $link ) {
+			return 'connected';
+		}
+		foreach ( $conns as $c ) {
+			if ( ! empty( $c['last_used'] ) ) {
+				return 'connected';
+			}
+		}
+		return 'pending';
+	}
+
 	private static function tab_connection() {
 		$server = CBMCP_Settings::get( 'server_url' );
 		$conns  = self::connections();
+		$state  = self::connection_state( $conns );
+		$link   = get_option( 'cbmcp_link' );
 		$avail  = function_exists( 'wp_is_application_passwords_available' ) ? wp_is_application_passwords_available() : false;
 
 		echo '<div class="cbmcp-card">';
 		echo '<h2>' . esc_html__( 'Status', 'cb-mcp-bridge' ) . '</h2>';
-		if ( $conns ) {
+		if ( 'connected' === $state ) {
 			echo '<p class="cbmcp-status ok"><span class="dashicons dashicons-yes-alt"></span> ' . esc_html__( 'Verbunden', 'cb-mcp-bridge' ) . '</p>';
+			if ( is_array( $link ) && ! empty( $link['account'] ) ) {
+				/* translators: 1: account name, 2: server address */
+				echo '<p class="description">' . esc_html( sprintf( __( 'Konto „%1$s“ auf %2$s', 'cb-mcp-bridge' ), $link['account'], $link['server'] ) ) . '</p>';
+			}
+		} elseif ( 'pending' === $state ) {
+			echo '<p class="cbmcp-status warn"><span class="dashicons dashicons-warning"></span> ' . esc_html__( 'Nicht fertig verbunden', 'cb-mcp-bridge' ) . '</p>';
+			echo '<p>' . esc_html__( 'WordPress hat den Zugriff freigegeben, aber der MCP-Server hat die Verbindung nicht übernommen. Meist wurde der Vorgang unterbrochen, der Code war abgelaufen, die Seite gehört schon zu einem anderen Konto oder ein Sicherheits-Plugin blockiert die Anmeldung über die REST-API. Entferne die Freigabe und verbinde die Seite neu.', 'cb-mcp-bridge' ) . '</p>';
+		} else {
+			echo '<p class="cbmcp-status off"><span class="dashicons dashicons-marker"></span> ' . esc_html__( 'Nicht verbunden', 'cb-mcp-bridge' ) . '</p>';
+		}
+		if ( $conns ) {
 			echo '<table class="widefat striped"><thead><tr><th>' . esc_html__( 'Benutzer', 'cb-mcp-bridge' ) . '</th><th>' . esc_html__( 'Erstellt', 'cb-mcp-bridge' ) . '</th><th>' . esc_html__( 'Zuletzt benutzt', 'cb-mcp-bridge' ) . '</th><th>' . esc_html__( 'Letzte IP', 'cb-mcp-bridge' ) . '</th></tr></thead><tbody>';
 			foreach ( $conns as $c ) {
 				echo '<tr><td>' . esc_html( $c['user_login'] ) . '</td><td>' . self::fmt_time( $c['created'] ?? 0 ) . '</td><td>' . self::fmt_time( $c['last_used'] ?? 0 ) . '</td><td>' . esc_html( $c['last_ip'] ?? '–' ) . '</td></tr>'; // phpcs:ignore
 			}
 			echo '</tbody></table>';
-			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="cbmcp-inline" onsubmit="return confirm(\'' . esc_js( __( 'Verbindung wirklich trennen? Claude verliert sofort den Zugriff.', 'cb-mcp-bridge' ) ) . '\')">';
+			$confirm = 'pending' === $state ? __( 'Freigabe entfernen?', 'cb-mcp-bridge' ) : __( 'Verbindung wirklich trennen? Claude verliert sofort den Zugriff.', 'cb-mcp-bridge' );
+			$label   = 'pending' === $state ? __( 'Freigabe entfernen', 'cb-mcp-bridge' ) : __( 'Verbindung trennen', 'cb-mcp-bridge' );
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="cbmcp-inline" onsubmit="return confirm(\'' . esc_js( $confirm ) . '\')">';
 			wp_nonce_field( 'cbmcp_disconnect' );
-			echo '<input type="hidden" name="action" value="cbmcp_disconnect"><button class="button button-link-delete">' . esc_html__( 'Verbindung trennen', 'cb-mcp-bridge' ) . '</button></form>';
-		} else {
-			echo '<p class="cbmcp-status off"><span class="dashicons dashicons-marker"></span> ' . esc_html__( 'Nicht verbunden', 'cb-mcp-bridge' ) . '</p>';
+			echo '<input type="hidden" name="action" value="cbmcp_disconnect"><button class="button button-link-delete">' . esc_html( $label ) . '</button></form>';
 		}
 		if ( ! $avail ) {
 			echo '<div class="notice notice-warning inline"><p>' . esc_html__( 'Anwendungspasswörter sind auf dieser Seite nicht verfügbar (meist fehlt HTTPS oder ein Sicherheits-Plugin blockiert sie). Ohne sie kann sich der Server nicht verbinden.', 'cb-mcp-bridge' ) . '</p></div>';
 		}
 		echo '</div>';
 
+		if ( 'connected' !== $state ) {
+			self::card_how_to_connect();
+		}
+
 		echo '<div class="cbmcp-card"><h2>' . esc_html__( 'MCP-Server', 'cb-mcp-bridge' ) . '</h2>';
-		if ( $server && $conns ) {
+		if ( $server && 'connected' === $state ) {
 			$portal = add_query_arg(
 				array(
 					'site'    => rawurlencode( home_url( '/' ) ),
@@ -280,8 +353,8 @@ final class CBMCP_Admin {
 			);
 			echo '<p><a class="button button-primary button-hero" href="' . esc_url( $portal ) . '" target="_blank" rel="noopener">' . esc_html__( 'Portal öffnen', 'cb-mcp-bridge' ) . '</a></p>';
 			echo '<p class="description">' . esc_html__( 'Im Portal siehst du Aktivität, Freigaben und Updates und verwaltest Datenschutz, API-Keys und Tokens. Die Anmeldung läuft über dein WordPress-Konto.', 'cb-mcp-bridge' ) . '</p>';
-			echo '<p class="description">' . esc_html__( 'Connector-Adresse für deine KI (z. B. Claude):', 'cb-mcp-bridge' ) . ' <code>' . esc_html( $server . '/mcp' ) . '</code></p>';
 			echo '<hr>';
+			echo '<p class="description">' . esc_html__( 'Diese Seite mit einem anderen Konto verbinden oder die Verbindung erneuern:', 'cb-mcp-bridge' ) . '</p>';
 		}
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		wp_nonce_field( 'cbmcp_connect' );
@@ -290,9 +363,14 @@ final class CBMCP_Admin {
 		echo '<input id="cbmcp-server" type="url" name="server_url" class="regular-text" placeholder="https://wp-mcp.example.com" value="' . esc_attr( $server ) . '" required></p>';
 		echo '<p><label for="cbmcp-code" class="cbmcp-label">' . esc_html__( 'Verbindungscode', 'cb-mcp-bridge' ) . '</label>';
 		echo '<input id="cbmcp-code" type="text" name="code" class="regular-text" placeholder="CBX-XXXX-XXXX-XXXX" autocomplete="off" required></p>';
-		echo '<p><button class="button ' . ( $conns ? '' : 'button-primary' ) . '">' . ( $conns ? esc_html__( 'Neu verbinden', 'cb-mcp-bridge' ) : esc_html__( 'Verbinden', 'cb-mcp-bridge' ) ) . '</button></p>';
-		echo '<p class="description">' . esc_html__( 'Server-Adresse und Code bekommst du von deinem Betreiber. Danach bestätigst du hier in WordPress die Freigabe für „Code & Blocks MCP“. Dabei entsteht ein Anwendungspasswort für deinen Benutzer, das du jederzeit widerrufen kannst. Der Code wird nicht gespeichert.', 'cb-mcp-bridge' ) . '</p>';
+		$connected = 'connected' === $state;
+		echo '<p><button class="button ' . ( $connected ? '' : 'button-primary' ) . '">' . ( $connected ? esc_html__( 'Neu verbinden', 'cb-mcp-bridge' ) : esc_html__( 'Verbinden', 'cb-mcp-bridge' ) ) . '</button></p>';
+		echo '<p class="description">' . esc_html__( 'Beim Verbinden entsteht ein Anwendungspasswort für deinen WordPress-Benutzer. Claude arbeitet mit dessen Rechten. Du kannst es jederzeit widerrufen („Verbindung trennen“). Der Code wird nicht gespeichert.', 'cb-mcp-bridge' ) . '</p>';
 		echo '</form></div>';
+
+		if ( $server && $connected ) {
+			self::card_connect_claude( $server );
+		}
 
 		$info = CBMCP_Bridge::route_info();
 		echo '<div class="cbmcp-card"><h2>' . esc_html__( 'System', 'cb-mcp-bridge' ) . '</h2><table class="cbmcp-kv">';
