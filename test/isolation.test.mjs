@@ -209,6 +209,12 @@ test('operator can create a connection code for the own account', async () => {
   assert.notEqual(ok.status, 403, 'code is accepted');
 });
 
+test('a Cloudflare browser check is reported clearly', async () => {
+  const r = await call(ctx.tokens.b, 'rest_request', { site: ctx.sites.b, path: '/wp/v2/cf-test' });
+  assert.match(r.text, /Cloudflare blockiert den MCP-Server/);
+  assert.doesNotMatch(r.text, /box-sizing/);
+});
+
 test('WordPress REST redirects to another host are blocked', async () => {
   const before = internalHits;
   const r = await call(ctx.tokens.a, 'rest_request', { path: '/wp/v2/redirect-test' });

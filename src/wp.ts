@@ -116,8 +116,21 @@ export class WPClient {
       if (res.status === 401) {
         message += ' – check WP user / Application Password. Some hosts strip the Authorization header (see README).';
       }
+      // Cloudflare (Bot Fight Mode, "Under Attack", WAF challenge) answers server requests with a browser check.
+      if (res.headers.get('cf-mitigated') === 'challenge' || (typeof data === 'string' && /Just a moment\.\.\.|cf-chl|challenge-platform/i.test(data))) {
+        throw new WPError(
+          res.status,
+          'cloudflare_challenge',
+          `Cloudflare blockiert den MCP-Server mit einer Browser-Prüfung (HTTP ${res.status}). In Cloudflare für diese Domain eine WAF-Regel anlegen: Wenn IP-Adresse = IP des MCP-Servers und Pfad beginnt mit /wp-json/, dann „Skip“ (alle verbleibenden Regeln, Bot Fight Mode / Super Bot Fight Mode, Security Level). Danach erneut verbinden.`,
+        );
+      }
       if (typeof data === 'string' && data.length > 0 && !(data && typeof data === 'object')) {
-        message += ` – ${data.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300)}`;
+        message += ` – ${data
+          .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 300)}`;
       }
       throw new WPError(res.status, code, message, typeof data === 'object' ? data?.data : undefined);
     }

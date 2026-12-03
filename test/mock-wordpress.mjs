@@ -75,6 +75,10 @@ export function startMockWordPress({ port, name, user, password, serverUrl, inte
         res.writeHead(302, { location: `${internalUrl}/secret` });
         return res.end();
       }
+      if (p === '/wp/v2/cf-test') {
+        res.writeHead(403, { 'content-type': 'text/html', 'cf-mitigated': 'challenge' });
+        return res.end('<!DOCTYPE html><html><head><title>Just a moment...</title><style>*{box-sizing:border-box}</style></head><body></body></html>');
+      }
       if (p === '/wp/v2/comments') return send(200, [{ id: 5, author_name: 'Max', author_email: 'max@example.org', author_ip: '203.0.113.7' }]);
       send(404, { code: 'rest_no_route', message: `No route ${p}` });
     });

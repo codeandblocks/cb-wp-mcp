@@ -2,6 +2,11 @@
 
 Code & Blocks WordPress MCP · Code & Blocks by Marijan
 
+## 1.3.3
+
+- **Cloudflare erkannt:** Blockiert Cloudflare den Server mit einer Browser-Prüfung („Just a moment…“), kommt eine klare Meldung mit Anleitung statt HTML-Schnipseln.
+- **Tests:** 36.
+
 ## 1.3.2
 
 Verbinden verständlicher und robuster. Plugin 1.3.1.
