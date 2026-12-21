@@ -162,6 +162,18 @@ const MIGRATIONS: string[] = [
   ALTER TABLE tokens ADD COLUMN last_used_at INTEGER;
   UPDATE tokens SET expires_at = CAST(strftime('%s','now') AS INTEGER) + 365 * 86400 WHERE kind = 'static' AND expires_at IS NULL;
   `,
+  // 3 – 1.4.0: calls per site and day, optional daily limit per site (NULL = unlimited)
+  `
+  ALTER TABLE sites ADD COLUMN call_limit INTEGER;
+  CREATE TABLE usage (
+    site_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    calls INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (site_id, day)
+  );
+  CREATE INDEX usage_ws ON usage(workspace_id, day);
+  `,
 ];
 
 function migrate() {

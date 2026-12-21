@@ -51,7 +51,10 @@ function browser() {
     },
     async follow(url, max = 8) {
       let res = await this.req(url);
-      for (let i = 0; i < max && res.status >= 300 && res.status < 400; i++) res = await this.req(new URL(res.headers.get('location'), url).href);
+      for (let i = 0; i < max && res.status >= 300 && res.status < 400; i++) {
+        url = new URL(res.headers.get('location'), url).href;
+        res = await this.req(url);
+      }
       return res;
     },
   };
@@ -213,6 +216,100 @@ test('a Cloudflare browser check is reported clearly', async () => {
   const r = await call(ctx.tokens.b, 'rest_request', { site: ctx.sites.b, path: '/wp/v2/cf-test' });
   assert.match(r.text, /Cloudflare blockiert den MCP-Server/);
   assert.doesNotMatch(r.text, /box-sizing/);
+});
+
+test('sign-in accepts the address in any common spelling', async () => {
+  const host = wpA.base.replace('http://', '');
+  for (const site of [wpA.base, `${wpA.base}/`, host, `${wpA.base}/wp-admin/`, `${wpA.base}/wp-login.php`, `${wpA.base}/kontakt/?x=1`]) {
+    const html = await (await browser().follow(`${SERVER}/sso/start?site=${encodeURIComponent(site)}`)).text();
+    assert.match(html, /<h1>Übersicht<\/h1>/, site);
+  }
+  const html = await (await browser().follow(`${SERVER}/sso/start?site=nicht-verbunden.example`)).text();
+  assert.match(html, /nicht verbunden/);
+});
+
+test('sign-ins in two tabs do not break each other', async () => {
+  const b = browser();
+  const first = await b.req(`${SERVER}/sso/start?site=${encodeURIComponent(wpA.base)}`);
+  await b.req(`${SERVER}/sso/start?site=${encodeURIComponent(wpB.base)}`);
+  const html = await (await b.follow(first.headers.get('location'))).text();
+  assert.match(html, /Kunde Alpha/);
+  // a callback started in another browser is still refused
+  const other = await browser().req(`${SERVER}/sso/start?site=${encodeURIComponent(wpA.base)}`);
+  const wp = await fetch(other.headers.get('location'), { redirect: 'manual' });
+  assert.equal((await b.req(wp.headers.get('location'))).status, 400);
+});
+
+test('a WordPress sign-in never silently replaces the operator session', async () => {
+  const start = `${SERVER}/sso/start?site=${encodeURIComponent(wpA.base)}`;
+  let html = await (await owner.follow(start)).text();
+  assert.match(html, /als Betreiber angemeldet/);
+  let res = await owner.form(`${SERVER}/admin/sso`, { as: 'owner' });
+  assert.equal(res.headers.get('location'), `/admin/sites/${ctx.sites.a}`);
+  html = await (await owner.req(`${SERVER}/admin`)).text();
+  assert.match(html, /\/admin\/customers/, 'still the operator');
+  assert.match(html, /Nur lesend/);
+  await owner.form(`${SERVER}/admin/switch`, { csrf: await ownerCsrf(), ws: 'intern' });
+  res = await owner.req(`${SERVER}/admin/sso`);
+  assert.equal(res.status, 400, 'the sign-in works once');
+  // choosing the customer account ends the operator session
+  const b = browser();
+  await b.form(`${SERVER}/admin/login`, { password: ADMIN_PASSWORD, next: '/admin' });
+  const old = b.jar.get('cbmcp_admin') ?? [...b.jar.values()][0];
+  await b.follow(start);
+  await b.form(`${SERVER}/admin/sso`, { as: 'customer' });
+  html = await (await b.req(`${SERVER}/admin`)).text();
+  assert.doesNotMatch(html, /\/admin\/customers/);
+  assert.ok(![...b.jar.values()].includes(old));
+});
+
+test('operator sees all customers with their sites, customers do not', async () => {
+  const html = await (await owner.req(`${SERVER}/admin/all-sites`)).text();
+  for (const x of ['Kunde Alpha', 'Kunde Beta', wpA.base, wpB.base]) assert.ok(html.includes(x), x);
+  const st = await (await owner.req(`${SERVER}/admin/api/all-sites/${ctx.sites.b}/status`)).json();
+  assert.equal(st.ok, true);
+  const { b, html: portal } = await customerPortal(wpA);
+  assert.doesNotMatch(portal, /all-sites/);
+  assert.equal((await b.req(`${SERVER}/admin/all-sites`)).status, 403);
+  assert.equal((await b.req(`${SERVER}/admin/api/all-sites/${ctx.sites.b}/status`)).status, 403);
+  assert.equal((await b.form(`${SERVER}/admin/all-sites/${ctx.sites.a}/limit`, { csrf: csrfOf(portal), limit: '' })).status, 403);
+});
+
+test('calls are counted per site; unlimited unless the operator sets a limit', async () => {
+  const calls = async () => Number((await (await owner.req(`${SERVER}/admin/all-sites`)).text()).split(wpB.base).at(-1).match(/heute (\d+)/)[1]);
+  const setLimit = async (limit) => owner.form(`${SERVER}/admin/all-sites/${ctx.sites.b}/limit`, { csrf: await ownerCsrf(), limit });
+  const before = await calls();
+  await call(ctx.tokens.b, 'list_sites');
+  await call(ctx.tokens.b, 'rest_request', { path: '/wp/v2/does-not-exist' });
+  assert.equal(await calls(), before, 'listing and failed calls are free');
+  await call(ctx.tokens.b, 'get_content', { id: 1 });
+  assert.equal(await calls(), before + 1);
+  await setLimit(String(before + 2));
+  assert.equal((await call(ctx.tokens.b, 'get_content', { id: 1 })).isError, false);
+  const blocked = await call(ctx.tokens.b, 'get_content', { id: 1 });
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.text, /Daily call limit reached/);
+  assert.equal((await call(ctx.tokens.a, 'get_content', { id: 1 })).isError, false, 'other sites are not affected');
+  await setLimit('abc');
+  assert.equal((await call(ctx.tokens.b, 'get_content', { id: 1 })).isError, true, 'invalid input changes nothing');
+  await setLimit('');
+  assert.equal((await call(ctx.tokens.b, 'get_content', { id: 1 })).isError, false);
+});
+
+test('a revoked application password is explained at sign-in', async () => {
+  const [real] = wpB.server.listeners('request');
+  wpB.server.removeAllListeners('request');
+  wpB.server.on('request', (q, r) => {
+    if (q.headers.authorization) q.headers.authorization = 'Basic revoked';
+    real(q, r);
+  });
+  try {
+    const html = await (await browser().follow(`${SERVER}/sso/start?site=${encodeURIComponent(wpB.base)}`)).text();
+    assert.match(html, /nicht mehr gültig/);
+  } finally {
+    wpB.server.removeAllListeners('request');
+    wpB.server.on('request', real);
+  }
 });
 
 test('WordPress REST redirects to another host are blocked', async () => {

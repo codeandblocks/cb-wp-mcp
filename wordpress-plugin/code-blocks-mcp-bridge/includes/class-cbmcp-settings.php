@@ -45,6 +45,16 @@ final class CBMCP_Settings {
 		return $all[ $key ] ?? null;
 	}
 
+	/**
+	 * Address of the MCP server. Sites connected from the portal have no saved
+	 * address, so fall back to the one the server confirmed (link/set).
+	 */
+	public static function server() {
+		$link = get_option( 'cbmcp_link' );
+		$url  = self::get( 'server_url' );
+		return $url ? $url : ( is_array( $link ) && ! empty( $link['server'] ) ? $link['server'] : '' );
+	}
+
 	/** Value forced by a wp-config.php constant, or null when the UI setting applies. */
 	public static function locked( $key ) {
 		if ( ! isset( self::CONSTANTS[ $key ] ) ) {

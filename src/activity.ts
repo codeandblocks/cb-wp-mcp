@@ -11,6 +11,7 @@
 import { all, get, run } from './db.js';
 import { ctx, maybeCtx } from './context.js';
 import { getClient } from './wp.js';
+import { pruneUsage } from './usage.js';
 import { getSettings, listWorkspaces } from './workspaces.js';
 
 export interface ActivityEvent {
@@ -166,6 +167,7 @@ export function purgeExpired() {
   const now = Math.floor(Date.now() / 1000);
   removed += Number(run('DELETE FROM pii_tokens WHERE expires_at < :n', { n: now }).changes);
   removed += Number(run("DELETE FROM tokens WHERE kind IN ('access','refresh') AND expires_at < :n", { n: now }).changes);
+  removed += pruneUsage();
   if (removed) console.log(`[retention] removed ${removed} expired record(s)`);
 }
 

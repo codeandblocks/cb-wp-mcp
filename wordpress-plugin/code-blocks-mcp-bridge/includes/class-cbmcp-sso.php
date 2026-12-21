@@ -33,7 +33,7 @@ final class CBMCP_SSO {
 	}
 
 	public static function start() {
-		$server = CBMCP_Settings::get( 'server_url' );
+		$server = CBMCP_Settings::server();
 		$state  = isset( $_GET['state'] ) ? (string) wp_unslash( $_GET['state'] ) : ''; // phpcs:ignore
 		if ( ! $server ) {
 			wp_die( esc_html__( 'In „Code & Blocks MCP → Verbindung“ ist noch kein MCP-Server eingetragen.', 'cb-mcp-bridge' ), 400 );

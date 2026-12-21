@@ -12,6 +12,8 @@ import { record } from './activity.js';
 import { gate, needsApproval } from './approvals.js';
 import { APPROVAL_TOOLS, getSettings, isBlocked, isReadOnly } from './workspaces.js';
 import { MASK_EXEMPT, maskText, personalDataDenied, unmaskDeep } from './pii.js';
+import { ctx } from './context.js';
+import { countCall, limitReached } from './usage.js';
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
@@ -174,6 +176,7 @@ export function buildServer(): McpServer {
   const tool = (name: string, opts: ToolOpts, handler: Handler) => {
     if (isBlocked(name)) return; // blocked for this workspace by the operator
     if (isReadOnly() && opts.write && !opts.mixed) return;
+    const perSite = 'site' in opts.input; // listing sites and loading skills is free
     const input = name in APPROVAL_TOOLS
       ? { ...opts.input, approval_id: z.string().optional().describe('Only after the user approved: the approval id from the approval message') }
       : opts.input;
@@ -204,7 +207,10 @@ export function buildServer(): McpServer {
             const g = await gate(name, siteId, a, summary);
             if (!g.proceed) return out(g.message);
           }
+          const limited = perSite && siteId ? limitReached(ctx().workspaceId, siteId) : undefined;
+          if (limited) return fail(new Error(limited), false);
           const result = await handler(a);
+          if (perSite && siteId && !(typeof result === 'string' && result.startsWith('APPROVAL REQUIRED'))) countCall(ctx().workspaceId, siteId);
           console.log(`[tool] ${name} site=${siteId ?? '-'} ok ${Date.now() - started}ms`);
           if (isWrite && !(typeof result === 'string' && result.startsWith('APPROVAL REQUIRED'))) {
             const ref = resultRef(result);

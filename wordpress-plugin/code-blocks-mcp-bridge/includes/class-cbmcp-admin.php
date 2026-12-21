@@ -301,7 +301,7 @@ final class CBMCP_Admin {
 	}
 
 	private static function tab_connection() {
-		$server = CBMCP_Settings::get( 'server_url' );
+		$server = CBMCP_Settings::server();
 		$conns  = self::connections();
 		$state  = self::connection_state( $conns );
 		$link   = get_option( 'cbmcp_link' );

@@ -19,6 +19,7 @@ import { all, run } from './db.js';
 import * as ws from './workspaces.js';
 import * as activity from './activity.js';
 import * as approvals from './approvals.js';
+import * as usage from './usage.js';
 import { deleteSkill, loadSkills, saveSkill } from './extras.js';
 import { APP_PASSWORD_ID, APP_PASSWORD_NAME, authorizeUrl, confirmToBridge, discover, newConnectState, publicHttps, revokeIssuedPassword, safeReturn, takeConnectState, verifyCredentials } from './connect.js';
 import { disableOwnerTotp, enableOwnerTotp, newTotpSecret, ownerTotpEnabled, ownerTotpSecret, totpQrSvg, verifyTotp } from './totp.js';
@@ -81,6 +82,32 @@ export function createSession(res: Response, s: Omit<Session, 'id' | 'csrf' | 'e
   res.cookie(COOKIE, id, { httpOnly: true, secure: secureCookie(), sameSite: 'lax', path: '/admin', maxAge: SESSION_MS });
 }
 
+// ---------- sign-in through WordPress ----------
+
+interface PortalLogin {
+  workspaceId: string;
+  siteId: string;
+  actor: string;
+  expires: number;
+}
+const portalLogins = new Map<string, PortalLogin>();
+const LOGIN_COOKIE = 'cbmcp_login';
+const LOGIN_MS = 5 * 60 * 1000;
+
+/**
+ * WordPress confirmed the user. /admin/sso finishes the sign-in, because only
+ * there the browser sends the session cookie: an operator who is signed in
+ * must be asked first instead of losing the operator session.
+ */
+export function startPortalLogin(res: Response, l: Omit<PortalLogin, 'expires'>) {
+  const t = Date.now();
+  for (const [k, v] of portalLogins) if (v.expires < t) portalLogins.delete(k);
+  const id = crypto.randomBytes(24).toString('base64url');
+  portalLogins.set(id, { ...l, expires: t + LOGIN_MS });
+  res.cookie(LOGIN_COOKIE, id, { httpOnly: true, secure: secureCookie(), sameSite: 'lax', path: '/admin', maxAge: LOGIN_MS });
+  res.redirect(303, '/admin/sso');
+}
+
 /** End all UI sessions of a workspace (after deletion). */
 function dropSessions(wsId: string) {
   for (const [k, s] of sessions) if (s.homeWs === wsId || s.workspaceId === wsId) sessions.delete(k);
@@ -128,7 +155,7 @@ label{display:block;font-weight:600;margin:0 0 6px}.field{margin:0 0 14px}.row{d
 .login{min-height:100vh;display:grid;place-items:center;padding:16px}.login .card{width:100%;max-width:420px}
 .qr svg{width:200px;height:200px;background:#fff;border-radius:8px;padding:6px}
 footer{color:var(--muted);font-size:12px;margin-top:30px}
-@media (max-width:760px){.shell{grid-template-columns:1fr}aside{position:static;height:auto;flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}.brand,.wsbox{width:100%}aside form.out{margin:0}main{padding:20px 16px}}
+@media (max-width:760px){.shell{grid-template-columns:minmax(0,1fr)}aside{position:static;height:auto;flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}.brand,.wsbox{width:100%}aside form.out{margin:0}main{padding:20px 16px}}
 `;
 
 function nav(req: Request, s: Session) {
@@ -148,7 +175,7 @@ function nav(req: Request, s: Session) {
     item('/admin/privacy', 'Datenschutz'),
   ].join('');
   if (s.role !== 'owner') return wsItems;
-  return `${wsItems}<div class="sep"></div>${item('/admin/customers', 'Kunden')}${item('/admin/skills', 'Skills')}${item('/admin/access', 'Zugriffsprotokoll')}${item('/admin/security', 'Sicherheit')}`;
+  return `${wsItems}<div class="sep"></div>${item('/admin/all-sites', 'Alle Websites')}${item('/admin/customers', 'Kunden')}${item('/admin/skills', 'Skills')}${item('/admin/access', 'Zugriffsprotokoll')}${item('/admin/security', 'Sicherheit')}`;
 }
 
 function layout(req: Request, title: string, body: string, opts: { refresh?: number } = {}) {
@@ -241,6 +268,8 @@ function accessTable(list: activity.AccessEntry[], withWs: boolean) {
     .join('')}</tbody></table>`;
 }
 
+const callsText = (u: usage.SiteUsage) => `API-Calls heute: ${u.today}${u.limit === null ? ' (unbegrenzt)' : ` von ${u.limit}`} · 30 Tage: ${u.month}`;
+
 // ---------- site status ----------
 
 async function siteStatus(id: string) {
@@ -261,6 +290,8 @@ document.querySelectorAll('[data-status]').forEach(function(dot){
     if(info){info.textContent=s.ok?('Erreichbar · '+(s.bridge?('Plugin '+s.bridge):'ohne Bridge-Plugin')+(s.wp?(' · WP '+s.wp):'')+' · '+s.ms+' ms'):('Fehler: '+(s.error||'unbekannt'));}
   }).catch(function(){dot.className='dot err';if(info)info.textContent='Fehler';});
 });`;
+
+const ALL_STATUS_JS = STATUS_JS.replace('/admin/api/sites/', '/admin/api/all-sites/');
 
 const UPDATES_JS = `
 function h(t,a,c){var e=document.createElement(t);if(a)for(var k in a)e.setAttribute(k,a[k]);if(c!=null)e.textContent=c;return e;}
@@ -369,7 +400,7 @@ export function adminRouter(provider: AuthProvider): Router {
 ${
   need2fa
     ? `<form method="post" action="/admin/login/2fa"><input type="hidden" name="ticket" value="${esc(ticket)}"><div class="field"><label for="otp">Code aus der Authenticator-App</label><input id="otp" type="text" name="otp" inputmode="numeric" autocomplete="one-time-code" required autofocus></div><button class="primary">Bestätigen</button></form>`
-    : `<form method="get" action="/sso/start"><input type="hidden" name="purpose" value="portal"><div class="field"><label for="site">Adresse deiner WordPress-Seite</label><input id="site" type="url" name="site" placeholder="https://deine-seite.at" required></div><button class="primary">Mit WordPress anmelden</button>
+    : `<form method="get" action="/sso/start"><input type="hidden" name="purpose" value="portal"><div class="field"><label for="site">Adresse deiner WordPress-Seite</label><input id="site" type="text" inputmode="url" autocapitalize="none" spellcheck="false" name="site" placeholder="deine-seite.at" required></div><button class="primary">Mit WordPress anmelden</button>
 <p class="small muted">Du meldest dich in deinem WordPress als Administrator an. Am einfachsten: im Plugin auf „Portal öffnen“ klicken.</p></form>
 <details style="margin-top:18px"><summary class="muted small">Anmeldung für den Betreiber</summary><form method="post" action="/admin/login" style="margin-top:12px"><input type="hidden" name="next" value="${esc(next)}">
 <div class="field"><label for="pw">Admin-Passwort</label><input id="pw" type="password" name="password" required autocomplete="current-password"></div><button>Anmelden</button></form></details>`
@@ -378,6 +409,48 @@ ${
 
   r.get('/login', (req, res) => {
     res.send(loginPage(typeof req.query.next === 'string' ? req.query.next : '/admin', typeof req.query.err === 'string' ? req.query.err : undefined));
+  });
+
+  // ----- finish a sign-in through WordPress -----
+  const pendingLogin = (req: Request) => {
+    const l = portalLogins.get(readCookie(req, LOGIN_COOKIE) ?? '');
+    return l && l.expires > Date.now() ? l : undefined;
+  };
+  const endPendingLogin = (req: Request, res: Response) => {
+    portalLogins.delete(readCookie(req, LOGIN_COOKIE) ?? '');
+    res.clearCookie(LOGIN_COOKIE, { path: '/admin' });
+  };
+  const customerLoggedIn = (req: Request, res: Response, l: PortalLogin) => {
+    endPendingLogin(req, res);
+    createSession(res, { role: 'customer', workspaceId: l.workspaceId, homeWs: l.workspaceId, actor: l.actor });
+    activity.logAccess({ workspaceId: l.workspaceId, actor: l.actor, action: 'login', ip: req.ip, detail: 'über WordPress' });
+    res.redirect(303, '/admin');
+  };
+  const LOGIN_EXPIRED = 'Die Anmeldung ist abgelaufen. Bitte erneut starten.';
+
+  r.get('/sso', (req, res) => {
+    const l = pendingLogin(req);
+    if (!l) return void res.status(400).send(loginPage('/admin', LOGIN_EXPIRED));
+    if (session(req)?.role !== 'owner') return customerLoggedIn(req, res, l);
+    const name = esc(ws.getWorkspace(l.workspaceId)?.name);
+    res.send(`<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Anmelden – ${esc(APP_NAME)}</title><style>${CSS}</style></head>
+<body><div class="login"><div class="card"><h1>Du bist als Betreiber angemeldet</h1><p>Wie möchtest du das Konto <strong>${name}</strong> öffnen?</p>
+<form method="post" action="/admin/sso"><div class="field"><button class="primary" name="as" value="owner">Als Betreiber ansehen</button><p class="small muted">Nur lesend. Du bleibst als Betreiber angemeldet.</p></div>
+<button name="as" value="customer">Als Kunde anmelden</button><p class="small muted">Du kannst alles im Konto ändern. Deine Betreiber-Anmeldung endet.</p></form></div></div></body></html>`);
+  });
+
+  r.post('/sso', (req, res) => {
+    const l = pendingLogin(req);
+    if (!l) return void res.status(400).send(loginPage('/admin', LOGIN_EXPIRED));
+    const s = session(req);
+    if (req.body.as !== 'owner' || s?.role !== 'owner') {
+      if (s) sessions.delete(s.id);
+      return customerLoggedIn(req, res, l);
+    }
+    endPendingLogin(req, res);
+    s.workspaceId = l.workspaceId;
+    if (l.workspaceId !== ws.OWNER_WS) activity.logAccess({ workspaceId: l.workspaceId, actor: 'Betreiber', action: 'workspace_geoeffnet', ip: req.ip });
+    res.redirect(303, `/admin/sites/${encodeURIComponent(l.siteId)}`);
   });
 
   const ownerLoggedIn = (req: Request, res: Response, next: string) => {
@@ -429,7 +502,7 @@ ${
     }
     // The operator may look into a customer's area, but never change anything there:
     // settings, privacy choices, tokens and approvals are the customer's decisions.
-    if (s.role === 'owner' && s.workspaceId !== ws.OWNER_WS && req.method !== 'GET' && !['/switch', '/logout'].includes(req.path) && !/^\/(customers|skills|security)(\/|$)/.test(req.path)) {
+    if (s.role === 'owner' && s.workspaceId !== ws.OWNER_WS && req.method !== 'GET' && !['/switch', '/logout'].includes(req.path) && !/^\/(customers|all-sites|skills|security)(\/|$)/.test(req.path)) {
       if (req.path.startsWith('/api/')) return void res.status(403).json({ error: 'Betreiber-Ansicht ist nur lesend.' });
       return void back(res, '/admin', 'Die Betreiber-Ansicht eines Kundenbereichs ist nur lesend. Änderungen nimmt der Kunde selbst vor.', 'warn');
     }
@@ -454,7 +527,8 @@ ${
     if (!ws.getWorkspace(target)) return back(res, '/admin', 'Unbekannter Bereich.', 'err');
     s.workspaceId = target;
     if (target !== ws.OWNER_WS) activity.logAccess({ workspaceId: target, actor: 'Betreiber', action: 'workspace_geoeffnet', ip: req.ip });
-    res.redirect(303, '/admin');
+    const site = ws.getSite(String(req.body.site ?? ''), target);
+    res.redirect(303, site ? `/admin/sites/${encodeURIComponent(site.id)}` : '/admin');
   });
 
   // ----- dashboard -----
@@ -606,7 +680,7 @@ ${w.codeHint ? `<form method="post" action="/admin/sites/code/off">${csrfField(r
         x.name,
         `<h1>${esc(x.name)}</h1><p class="lead"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url)}</a> · ID <code>${esc(x.id)}</code>${x.default ? ' · <span class="pill">Standard</span>' : ''}</p>
 <div class="grid"><div class="card"><h2>Status</h2><p><span class="dot" data-status="${esc(x.id)}"></span><span data-info="${esc(x.id)}" class="small">prüfe…</span></p>
-<p class="small muted">Benutzer: ${esc(x.user)} · verbunden ${esc(fmtDate(x.createdAt))}</p></div>
+<p class="small muted">Benutzer: ${esc(x.user)} · verbunden ${esc(fmtDate(x.createdAt))}</p><p class="small muted">${callsText(usage.siteUsage(x.workspaceId, x.id))}</p></div>
 <div class="card"><h2>Name</h2><form method="post" action="/admin/sites/${esc(x.id)}/rename">${csrfField(req)}<div class="row"><input type="text" name="name" value="${esc(x.name)}" style="flex:1"><button class="sm">Speichern</button></div></form>
 ${x.default ? '' : `<form method="post" action="/admin/sites/${esc(x.id)}/default" style="margin-top:10px">${csrfField(req)}<button class="sm">Als Standardseite festlegen</button></form>`}</div></div>
 <div class="card" style="margin-top:18px"><h2>Aktivität</h2>${activityTable(activity.recent(20, x.id), false)}</div>
@@ -926,6 +1000,54 @@ ${
   // =====================================================================
   // Operator only
   // =====================================================================
+
+  // ----- all sites of all customers (operator) -----
+  r.get('/all-sites', ownerOnly, (req, res) => {
+    const sites = usage.allSites();
+    const list = ws.listWorkspaces();
+    res.send(
+      layout(
+        req,
+        'Alle Websites',
+        `<h1>Alle Websites</h1><p class="lead">${list.filter((w) => !w.isOwner).length} Kunden · ${sites.length} Websites</p>${list
+          .map((w) => {
+            const own = sites.filter((x) => x.workspaceId === w.id);
+            const title = w.isOwner ? esc(w.name) : `<a href="/admin/customers/${esc(w.id)}">${esc(w.name)}</a>`;
+            return `<div class="card"><h2>${title}</h2>${
+              own.length
+                ? `<div style="overflow-x:auto"><table><thead><tr><th>Website</th><th>Status</th><th>API-Calls</th><th>Limit pro Tag</th><th></th></tr></thead><tbody>${own
+                    .map((x) => {
+                      const u = usage.siteUsage(w.id, x.id);
+                      return `<tr><td><strong>${esc(x.name)}</strong><br><a class="small" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url)}</a></td><td><span class="dot" data-status="${esc(x.id)}"></span><span class="small muted" data-info="${esc(x.id)}">prüfe…</span></td><td class="small nowrap">heute ${u.today}<br><span class="muted">30 Tage: ${u.month}</span></td><td><form class="row" method="post" action="/admin/all-sites/${esc(x.id)}/limit">${csrfField(req)}<input type="text" inputmode="numeric" name="limit" aria-label="Limit pro Tag für ${esc(x.name)}" value="${u.limit ?? ''}" placeholder="unbegrenzt" style="width:110px"><button class="sm">Speichern</button></form></td><td><form method="post" action="/admin/switch">${csrfField(req)}<input type="hidden" name="ws" value="${esc(w.id)}"><input type="hidden" name="site" value="${esc(x.id)}"><button class="sm">Öffnen</button></form></td></tr>`;
+                    })
+                    .join('')}</tbody></table></div>`
+                : '<p class="muted">Noch keine Website verbunden.</p>'
+            }</div>`;
+          })
+          .join('')}<p class="small muted">Gezählt werden erfolgreiche Aufrufe der KI. Websites auflisten und Skills laden zählt nicht. Leeres Limit = unbegrenzt.</p><script>${ALL_STATUS_JS}</script>`,
+      ),
+    );
+  });
+
+  r.post('/all-sites/:id/limit', ownerOnly, (req, res) => {
+    const site = usage.allSites().find((x) => x.id === String(req.params.id));
+    if (!site) return back(res, '/admin/all-sites', 'Website nicht gefunden.', 'err');
+    const raw = String(req.body.limit ?? '').trim();
+    if (raw && !/^[1-9]\d{0,6}$/.test(raw)) return back(res, '/admin/all-sites', 'Das Limit muss eine ganze Zahl ab 1 sein, oder leer für unbegrenzt.', 'err');
+    usage.setCallLimit(site.id, raw ? Number(raw) : null);
+    activity.logAccess({ workspaceId: site.workspaceId, actor: 'Betreiber', action: 'grenzen_geaendert', ip: req.ip, detail: `${site.name}: ${raw ? `${raw} API-Calls pro Tag` : 'unbegrenzt'}` });
+    back(res, '/admin/all-sites', `${site.name}: ${raw ? `${raw} API-Calls pro Tag` : 'unbegrenzt'}.`);
+  });
+
+  r.get('/api/all-sites/:id/status', ownerOnly, async (req, res) => {
+    const site = usage.allSites().find((x) => x.id === String(req.params.id));
+    if (!site) return void res.status(404).json({ ok: false, error: 'Website nicht gefunden.' });
+    try {
+      res.json(await runWith({ workspaceId: site.workspaceId, role: 'owner', actor: 'Betreiber', via: 'ui' }, () => siteStatus(site.id)));
+    } catch (e) {
+      res.json({ ok: false, error: (e as Error).message });
+    }
+  });
 
   r.get('/customers', ownerOnly, (req, res) => {
     const list = ws.listWorkspaces().filter((w) => !w.isOwner);

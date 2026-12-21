@@ -2,6 +2,17 @@
 
 Code & Blocks WordPress MCP · Code & Blocks by Marijan
 
+## 1.4.0
+
+Login zuverlässiger, Übersicht für den Betreiber, API-Calls pro Website. Plugin 1.3.2.
+
+- **Anmelden mit WordPress:** Die Adresse geht in jeder üblichen Schreibweise (ohne `https://`, mit `/wp-admin` oder `/wp-login.php`). Mehrere Tabs stören sich nicht mehr. Ist das Anwendungspasswort ungültig, erklärt die Meldung, was zu tun ist.
+- **Betreiber-Anmeldung bleibt erhalten:** Wer als Betreiber angemeldet ist und „Portal öffnen“ klickt, wählt zwischen Betreiber-Ansicht und Kundenanmeldung.
+- **Alle Websites:** Neue Seite für den Betreiber mit allen Kunden, ihren Websites, Status und API-Calls.
+- **API-Calls:** Erfolgreiche Aufrufe werden pro Website und Tag gezählt (nur die Anzahl, 400 Tage). Der Betreiber kann pro Website ein Tageslimit setzen. Standard ist unbegrenzt.
+- **Plugin:** Über das Portal verbundene Websites kennen jetzt die Server-Adresse, die Anmeldung bricht dort nicht mehr ab.
+- **Tests:** 42.
+
 ## 1.3.3
 
 - **Cloudflare erkannt:** Blockiert Cloudflare den Server mit einer Browser-Prüfung („Just a moment…“), kommt eine klare Meldung mit Anleitung statt HTML-Schnipseln.

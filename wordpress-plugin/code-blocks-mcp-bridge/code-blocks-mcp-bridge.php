@@ -3,7 +3,7 @@
  * Plugin Name:       Code & Blocks MCP Bridge
  * Plugin URI:        https://github.com/
  * Description:       Verbindet WordPress mit einem Code & Blocks MCP-Server: Verbindung per Code, Anmeldung am Portal mit WordPress, Dateien, Page-Builder- und SEO-Felder, Snippets, Backups, Aktivitätsprotokoll, Live-Hinweise und Updates. Nur für Administratoren.
- * Version:           1.3.1
+ * Version:           1.3.2
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Code & Blocks by Marijan
@@ -23,7 +23,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CBMCP_VERSION', '1.3.1' );
+define( 'CBMCP_VERSION', '1.3.2' );
 define( 'CBMCP_FILE', __FILE__ );
 
 require_once __DIR__ . '/includes/class-cbmcp-settings.php';

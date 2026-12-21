@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import { APP_NAME, type Config } from './config.js';
 import { all, get, run } from './db.js';
 import { randomToken, safeEqual, sha256 } from './crypto.js';
-import { OWNER_WS, getWorkspace, siteByUrl } from './workspaces.js';
+import { OWNER_WS, getWorkspace, siteForLogin } from './workspaces.js';
 import { logAccess } from './activity.js';
 import { ownerTotpEnabled, ownerTotpSecret, verifyTotp } from './totp.js';
 import { startSso } from './sso.js';
@@ -142,7 +142,7 @@ details{margin-top:22px;border-top:1px solid var(--line);padding-top:14px}summar
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
 <form method="post" action="/oauth/sso">${this.hidden(client, params)}
 <label for="site">Adresse deiner WordPress-Seite</label>
-<input id="site" type="url" name="site" placeholder="https://deine-seite.at" required autofocus>
+<input id="site" type="text" inputmode="url" autocapitalize="none" spellcheck="false" name="site" placeholder="deine-seite.at" required autofocus>
 <button type="submit">Mit WordPress anmelden</button>
 </form>
 <p class="meta">Du meldest dich in deinem WordPress als Administrator an. Die Seite muss mit dem Plugin „Code &amp; Blocks MCP Bridge“ verbunden sein.</p>
@@ -195,7 +195,7 @@ ${totp ? '<label for="otp">Code aus der Authenticator-App</label><input id="otp"
     res.setHeader('Cache-Control', 'no-store');
     const { client, params, error } = this.parseForm(req);
     if (!client || !params) return void res.status(400).send(error);
-    const site = siteByUrl(String(req.body.site ?? ''));
+    const site = siteForLogin(String(req.body.site ?? ''));
     if (!site) return void res.status(404).send(this.loginPage(client, params, 'Diese Seite ist auf dem MCP-Server nicht verbunden. Bitte im WordPress-Plugin unter „Code & Blocks MCP → Verbindung“ verbinden. Zeigt das Plugin trotzdem „Verbunden“, dort die Verbindung trennen und neu verbinden.'));
     const id = randomToken(16);
     this.pending.set(id, { clientId: client.client_id, params, expires: Date.now() + 10 * 60 * 1000 });

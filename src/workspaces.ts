@@ -193,7 +193,7 @@ export function workspaceByCode(code: string): Workspace | undefined {
 export function deleteWorkspaceRows(id: string) {
   if (id === OWNER_WS) throw new Error('Der eigene Workspace kann nicht gelöscht werden.');
   tx(() => {
-    for (const t of ['sites', 'secrets', 'tokens', 'activity', 'approvals', 'pii_tokens']) run(`DELETE FROM ${t} WHERE workspace_id = :id`, { id });
+    for (const t of ['sites', 'secrets', 'tokens', 'activity', 'approvals', 'pii_tokens', 'usage']) run(`DELETE FROM ${t} WHERE workspace_id = :id`, { id });
     run('DELETE FROM workspaces WHERE id = :id', { id });
   });
   changed(id);
@@ -311,6 +311,29 @@ export function siteByUrl(url: string): SiteInfo | undefined {
   return r ? rowToSite(r, false) : undefined;
 }
 
+/**
+ * Find the site someone means when they type an address to sign in. Accepts it
+ * without https://, with or without www, and with a path below the site
+ * (/wp-admin, /wp-login.php, a page). The sign-in always goes to the stored URL.
+ */
+export function siteForLogin(input: string): SiteInfo | undefined {
+  const raw = input.trim();
+  if (!raw) return undefined;
+  const key = (u: URL) => `${u.host.toLowerCase().replace(/^www\./, '')}${u.pathname.toLowerCase().replace(/\/+$/, '')}`;
+  let wanted: string;
+  try {
+    wanted = key(new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`));
+  } catch {
+    return undefined;
+  }
+  const rows = new Map(all<any>('SELECT * FROM sites').map((r) => [key(new URL(r.url)), r]));
+  for (let k = wanted; k; k = k.includes('/') ? k.slice(0, k.lastIndexOf('/')) : '') {
+    const r = rows.get(k);
+    if (r) return rowToSite(r, false);
+  }
+  return undefined;
+}
+
 /** Decrypted credentials for the tools (current workspace only). */
 export function runtimeSites(wsId = ctx().workspaceId): SiteConfig[] {
   const cached = siteCache.get(wsId);
@@ -386,6 +409,7 @@ export function makeDefault(wsId: string, id: string) {
 export function removeSite(wsId: string, id: string): boolean {
   const r = run('DELETE FROM sites WHERE id = :id AND workspace_id = :ws', { id, ws: wsId });
   if (r.changes) {
+    run('DELETE FROM usage WHERE site_id = :id AND workspace_id = :ws', { id, ws: wsId });
     const removed = JSON.parse(getMeta('env_removed') ?? '[]') as string[];
     if (config.envSites.some((e) => e.id === id) && !removed.includes(id)) setMeta('env_removed', JSON.stringify([...removed, id]));
   }

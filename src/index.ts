@@ -17,9 +17,9 @@ import { APP_NAME, APP_VERSION, config } from './config.js';
 import { AuthProvider } from './oauth.js';
 import { buildServer } from './tools.js';
 import { initDb } from './db.js';
-import { initWorkspaces, onChange, siteByUrl, upsertSite, workspaceByCode, OWNER_WS, SiteConflictError } from './workspaces.js';
+import { initWorkspaces, onChange, siteByUrl, siteForLogin, upsertSite, workspaceByCode, OWNER_WS, SiteConflictError } from './workspaces.js';
 import { logAccess, purgeExpired, record } from './activity.js';
-import { adminRouter, createSession } from './admin.js';
+import { adminRouter, startPortalLogin } from './admin.js';
 import { resetClients } from './wp.js';
 import { runWith, type Ctx } from './context.js';
 import { finishSso, SsoError, startSso } from './sso.js';
@@ -94,7 +94,7 @@ if (config.oauthEnabled && config.publicUrl && mcpUrl) {
 const ssoLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 40, standardHeaders: 'draft-7', legacyHeaders: false });
 
 app.get('/sso/start', ssoLimiter, (req, res) => {
-  const site = siteByUrl(String(req.query.site ?? ''));
+  const site = siteForLogin(String(req.query.site ?? ''));
   if (!site) return void res.redirect(303, `/admin/login?err=${encodeURIComponent('Diese Seite ist auf dem MCP-Server nicht verbunden. Bitte im WordPress-Plugin unter „Code & Blocks MCP → Verbindung“ verbinden. Zeigt das Plugin trotzdem „Verbunden“, dort die Verbindung trennen und neu verbinden.')}`);
   startSso(res, site, { purpose: 'portal' });
 });
@@ -106,9 +106,7 @@ app.get('/sso/callback', ssoLimiter, async (req, res) => {
     if (state.purpose === 'oauth') {
       return provider.completeFromSso(res, state.ref ?? '', { workspaceId: state.workspaceId, actor, role: state.workspaceId === OWNER_WS ? 'owner' : 'customer' }, req.ip);
     }
-    createSession(res, { role: 'customer', workspaceId: state.workspaceId, homeWs: state.workspaceId, actor });
-    logAccess({ workspaceId: state.workspaceId, actor, action: 'login', ip: req.ip, detail: 'über WordPress' });
-    res.redirect(303, '/admin');
+    startPortalLogin(res, { workspaceId: state.workspaceId, siteId: state.siteId, actor });
   } catch (e) {
     const msg = e instanceof SsoError ? e.message : 'Die Anmeldung ist fehlgeschlagen.';
     if (!(e instanceof SsoError)) console.error('[sso]', e);
