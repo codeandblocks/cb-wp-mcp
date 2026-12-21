@@ -5,7 +5,9 @@
 import { config, type SiteConfig } from './config.js';
 import { ctx } from './context.js';
 import { runtimeSites } from './workspaces.js';
-import { USER_AGENT, guardedFetch } from './net.js';
+import { USER_AGENT, guardedFetch, readText } from './net.js';
+import { assertPlainRequest } from './routes.js';
+import { removeElements, stripTags } from './text.js';
 
 export class WPError extends Error {
   constructor(
@@ -60,8 +62,9 @@ export class WPClient {
   }
 
   buildUrl(path: string, query?: Query, rawQuery?: string): string {
-    const p = path.startsWith('/') ? path : `/${path}`;
-    const qs = [encodeQuery(query), rawQuery ?? ''].filter(Boolean).join('&');
+    assertPlainRequest(path, query, rawQuery);
+    const [p, ...inPath] = (path.startsWith('/') ? path : `/${path}`).split('?');
+    const qs = [inPath.join('?'), encodeQuery(query), rawQuery ?? ''].filter(Boolean).join('&');
     if (this.site.restBase.includes('rest_route=')) {
       return `${this.site.restBase}${p}${qs ? `&${qs}` : ''}`;
     }
@@ -99,7 +102,7 @@ export class WPClient {
       throw new WPError(0, 'network_error', `Cannot reach ${this.site.url}: ${msg}`);
     }
 
-    const text = await res.text();
+    const text = await readText(res);
     let data: any = text;
     const ct = res.headers.get('content-type') ?? '';
     if (ct.includes('json') || /^\s*[[{]/.test(text)) {
@@ -125,9 +128,7 @@ export class WPClient {
         );
       }
       if (typeof data === 'string' && data.length > 0 && !(data && typeof data === 'object')) {
-        message += ` – ${data
-          .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
-          .replace(/<[^>]+>/g, ' ')
+        message += ` – ${stripTags(removeElements(data.slice(0, 100_000), ['script', 'style']))
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, 300)}`;

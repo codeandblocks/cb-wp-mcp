@@ -174,6 +174,17 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX usage_ws ON usage(workspace_id, day);
   `,
+  // 4 – 1.4.1: limits of disconnected sites
+  `
+  CREATE TABLE kept_limits (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    site_key TEXT NOT NULL,
+    call_limit INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, site_key)
+  );
+  `,
 ];
 
 function migrate() {

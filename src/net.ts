@@ -27,13 +27,33 @@ const PRIVATE_V4 = [
   '172.16.0.0/12', '192.0.0.0/24', '192.168.0.0/16', '198.18.0.0/15', '224.0.0.0/4', '240.0.0.0/4',
 ];
 
+/** The eight 16-bit groups of an IPv6 address, whatever way it is written. */
+function ipv6Groups(ip: string): number[] {
+  const canonical = new URL(`http://[${ip}]/`).hostname.slice(1, -1); // also turns ::ffff:127.0.0.1 into ::ffff:7f00:1
+  const [head, tail] = canonical.split('::');
+  const part = (s: string | undefined) => (s ? s.split(':').map((g) => parseInt(g, 16)) : []);
+  const a = part(head);
+  if (tail === undefined) return a;
+  const b = part(tail);
+  return [...a, ...Array<number>(8 - a.length - b.length).fill(0), ...b];
+}
+
 export function isPrivateIp(ip: string): boolean {
   if (net.isIPv4(ip)) return PRIVATE_V4.some((c) => inV4(ip, c));
-  const v6 = ip.toLowerCase();
-  if (v6 === '::' || v6 === '::1') return true;
-  const mapped = v6.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPrivateIp(mapped[1]);
-  return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(v6);
+  let g: number[];
+  try {
+    g = ipv6Groups(ip.split('%')[0]);
+  } catch {
+    return true; // not understood: do not connect
+  }
+  const v4 = (hi: number, lo: number) => isPrivateIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  const zero = (n: number) => g.slice(0, n).every((x) => x === 0);
+  // IPv4 inside IPv6: ::a.b.c.d (with :: and ::1), ::ffff:a.b.c.d, ::ffff:0:a.b.c.d, NAT64, 6to4
+  if (zero(6) || (zero(5) && g[5] === 0xffff) || (zero(4) && g[4] === 0xffff && g[5] === 0)) return v4(g[6], g[7]);
+  if (g[0] === 0x64 && g[1] === 0xff9b) return g.slice(2, 6).every((x) => x === 0) ? v4(g[6], g[7]) : true;
+  if (g[0] === 0x2002) return v4(g[1], g[2]);
+  if (g[0] === 0x2001 && g[1] === 0) return true; // Teredo
+  return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xff80) === 0xfe80 || (g[0] & 0xff00) === 0xff00;
 }
 
 /**
@@ -142,4 +162,12 @@ export async function readLimited(res: Response, maxBytes: number): Promise<Buff
     chunks.push(Buffer.from(value));
   }
   return Buffer.concat(chunks);
+}
+
+/** Size limits for answers from websites. Everything runs in one process, so one huge answer would slow down all customers. */
+export const MAX_API_BYTES = 20 * 1024 * 1024;
+export const MAX_PAGE_BYTES = 5 * 1024 * 1024;
+
+export async function readText(res: Response, maxBytes = MAX_API_BYTES): Promise<string> {
+  return new TextDecoder().decode(await readLimited(res, maxBytes));
 }

@@ -17,6 +17,7 @@ import { all, run } from './db.js';
 import { ctx } from './context.js';
 import { hmac, seal, unseal } from './crypto.js';
 import { getSettings } from './workspaces.js';
+import { plainRoute, queryNames } from './routes.js';
 
 const TTL_SECONDS = 24 * 3600;
 const TOKEN_RE = /\[\[pii:([a-f0-9]{10})\]\]/g;
@@ -41,7 +42,8 @@ const IMAGE_TLD = /\.(png|jpe?g|gif|webp|svg|avif|css|js|ico)$/i;
 
 const PATTERNS: { re: RegExp; accept?: (m: string) => boolean }[] = [
   // e-mail
-  { re: /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}/g, accept: (m) => !IMAGE_TLD.test(m) },
+  // (lengths are limited to what an address may have: an open "+" would need minutes for a long text without "@")
+  { re: /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g, accept: (m) => !IMAGE_TLD.test(m) },
   // international phone numbers (+43 …, 0043 …)
   { re: /(?<![\w+])(?:\+|00)[1-9]\d{0,2}(?:[ ./-]?\(?\d{1,5}\)?){2,6}(?![\w])/g, accept: (m) => m.replace(/\D/g, '').length >= 8 },
   // national phone numbers with separator after the area code (0664 1234567, 01/234 56 78)
@@ -154,20 +156,22 @@ const DENIED =
   'Access to personal data (users, comments, orders, form entries …) is switched off for this workspace. ' +
   'The site owner can allow it in the portal under Datenschutz. Do not try to work around this.';
 
-const hasEmbed = (v: unknown) => {
-  if (!v || typeof v !== 'object') return false;
-  return Object.keys(v as object).some((k) => k === '_embed' || k === '_embedded');
-};
+const hasEmbed = (path: string, query: unknown) => queryNames(path, query as Record<string, unknown> | undefined).some((k) => k === '_embed' || k === '_embedded');
 
 /** Returns an error message if the call would read data that is mainly personal data. */
 export function personalDataDenied(tool: string, a: Record<string, any>, wsId = ctx().workspaceId): string | undefined {
   if (getSettings(wsId).pii.allowPersonalData) return undefined;
   if (tool === 'rest_request') {
     const p = String(a.path ?? '');
-    if (PII_REST.some((re) => re.test(p))) return DENIED;
-    if (/[?&]_embed/i.test(p) || hasEmbed(a.query)) return DENIED; // embeds authors and comments
+    const route = plainRoute(p);
+    if (PII_REST.some((re) => re.test(route))) return DENIED;
+    if (hasEmbed(p, a.query)) return DENIED; // embeds authors and comments
   }
-  if (tool === 'list_content' && hasEmbed(a.extra_query)) return DENIED;
+  if (tool === 'list_content' && hasEmbed('', a.extra_query)) return DENIED;
+  if (tool === 'list_content' || tool === 'get_content' || tool === 'list_terms') {
+    const route = plainRoute(`/${a.namespace ?? 'wp/v2'}/${a.type ?? a.taxonomy ?? 'posts'}`);
+    if (PII_REST.some((re) => re.test(route))) return DENIED;
+  }
   if (tool === 'db_query' && typeof a.sql === 'string') {
     if (tablesIn(a.sql).some((t) => PII_TABLE_NAME.test(t))) return DENIED;
     if (/\binformation_schema\b|\bmysql\./i.test(a.sql) && /\b(user|customer|order|entr|submission|subscriber|member)/i.test(a.sql)) return DENIED;

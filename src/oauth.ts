@@ -39,6 +39,15 @@ interface CodeRecord extends Grant {
   expiresAt: number;
 }
 
+/** WordPress confirmed who it is; the user still has to allow the AI client. */
+interface PendingConsent {
+  clientId: string;
+  params: AuthorizationParams;
+  grant: Grant;
+  binding: string;
+  expires: number;
+}
+
 interface PendingAuth {
   clientId: string;
   params: AuthorizationParams;
@@ -46,21 +55,37 @@ interface PendingAuth {
 }
 
 const MAX_CLIENTS = 500;
+const CONSENT_COOKIE = 'cbmcp_consent';
 const now = () => Math.floor(Date.now() / 1000);
 
 function esc(v: unknown): string {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
+const PAGE_CSS = `
+:root{color-scheme:light dark;--bg:#f6f5f2;--card:#fff;--fg:#1d1d1b;--muted:#6b6a66;--line:#e4e2dc;--accent:#2f5d50;--accent-fg:#fff;--err:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#20201f;--fg:#ecebe7;--muted:#a3a29d;--line:#2f2e2b;--accent:#7cc0a8;--accent-fg:#10201a;--err:#f2b8b5}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;padding:16px}
+.card{background:var(--card);max-width:440px;width:100%;padding:28px;border-radius:14px;border:1px solid var(--line)}
+h1{font-size:1.25rem;margin:0 0 4px}p{margin:0 0 16px;color:var(--muted);font-size:.95rem}
+label{display:block;font-weight:600;margin:0 0 6px}input[type=password],input[type=url],input[type=text]{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--fg);font-size:1rem;margin-bottom:12px}
+button{width:100%;padding:11px;border:0;border-radius:8px;background:var(--accent);color:var(--accent-fg);font-weight:600;font-size:1rem;cursor:pointer}
+details{margin-top:22px;border-top:1px solid var(--line);padding-top:14px}summary{cursor:pointer;color:var(--muted);font-size:.9rem}
+.err{color:var(--err);margin-bottom:12px}.meta{font-size:.85rem;margin-top:18px}
+.host{color:var(--fg);font-size:1.1rem;word-break:break-all}.plain{margin-top:10px;background:transparent;color:var(--fg);border:1px solid var(--line)}
+`;
+
 export class AuthProvider implements OAuthServerProvider {
   private codes = new Map<string, CodeRecord>();
   private pending = new Map<string, PendingAuth>();
+  private consents = new Map<string, PendingConsent>();
 
   constructor(private cfg: Config) {
     setInterval(() => {
       const t = now();
       for (const [k, v] of this.codes) if (v.expiresAt < t) this.codes.delete(k);
       for (const [k, v] of this.pending) if (v.expires < Date.now()) this.pending.delete(k);
+      for (const [k, v] of this.consents) if (v.expires < Date.now()) this.consents.delete(k);
     }, 60_000).unref();
   }
 
@@ -126,17 +151,7 @@ export class AuthProvider implements OAuthServerProvider {
     return `<!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Anmelden – ${esc(APP_NAME)}</title>
-<style>
-:root{color-scheme:light dark;--bg:#f6f5f2;--card:#fff;--fg:#1d1d1b;--muted:#6b6a66;--line:#e4e2dc;--accent:#2f5d50;--accent-fg:#fff;--err:#b3261e}
-@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#20201f;--fg:#ecebe7;--muted:#a3a29d;--line:#2f2e2b;--accent:#7cc0a8;--accent-fg:#10201a;--err:#f2b8b5}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;padding:16px}
-.card{background:var(--card);max-width:440px;width:100%;padding:28px;border-radius:14px;border:1px solid var(--line)}
-h1{font-size:1.25rem;margin:0 0 4px}p{margin:0 0 16px;color:var(--muted);font-size:.95rem}
-label{display:block;font-weight:600;margin:0 0 6px}input[type=password],input[type=url],input[type=text]{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--fg);font-size:1rem;margin-bottom:12px}
-button{width:100%;padding:11px;border:0;border-radius:8px;background:var(--accent);color:var(--accent-fg);font-weight:600;font-size:1rem;cursor:pointer}
-details{margin-top:22px;border-top:1px solid var(--line);padding-top:14px}summary{cursor:pointer;color:var(--muted);font-size:.9rem}
-.err{color:var(--err);margin-bottom:12px}.meta{font-size:.85rem;margin-top:18px}
-</style></head><body><main class="card">
+<style>${PAGE_CSS}</style></head><body><main class="card">
 <h1>${esc(APP_NAME)}</h1>
 <p><strong>${esc(client.client_name || 'Ein KI-Client')}</strong> möchte auf deine WordPress-Seiten zugreifen.</p>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
@@ -152,6 +167,23 @@ ${error ? `<div class="err">${esc(error)}</div>` : ''}
 ${totp ? '<label for="otp">Code aus der Authenticator-App</label><input id="otp" type="text" name="otp" inputmode="numeric" pattern="[0-9 ]{6,7}" required>' : ''}
 <button type="submit">Anmelden</button></form></details>
 <p class="meta">Weiterleitung an: ${esc(redirectHost)}<br>Code &amp; Blocks by Marijan</p>
+</main></body></html>`;
+  }
+
+  private consentPage(client: OAuthClientInformationFull, params: AuthorizationParams, grant: Grant, ticket: string): string {
+    const target = new URL(params.redirectUri);
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(target.hostname);
+    return `<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zugriff erlauben – ${esc(APP_NAME)}</title><style>${PAGE_CSS}</style></head><body><main class="card">
+<h1>Zugriff erlauben?</h1>
+<p>Ein KI-Client, der sich <strong>${esc(client.client_name || 'KI-Client')}</strong> nennt, möchte auf alle Webseiten im Konto <strong>${esc(getWorkspace(grant.workspaceId)?.name ?? '')}</strong> zugreifen. Er kann dort Inhalte, Plugins und Dateien lesen und ändern.</p>
+<p>Der Zugriff geht an:<br><strong class="host">${local ? 'ein Programm auf diesem Computer' : esc(target.host || target.protocol)}</strong></p>
+<p>Hast du die Verbindung nicht selbst gerade in deinem KI-Client gestartet, dann lehne ab.</p>
+<form method="post" action="/oauth/consent"><input type="hidden" name="ticket" value="${esc(ticket)}">
+<button type="submit" name="decision" value="allow">Erlauben</button>
+<button type="submit" name="decision" value="deny" class="plain">Ablehnen</button></form>
+<p class="meta">Angemeldet als ${esc(grant.actor)}<br>Code &amp; Blocks by Marijan</p>
 </main></body></html>`;
   }
 
@@ -181,11 +213,11 @@ ${totp ? '<label for="otp">Code aus der Authenticator-App</label><input id="otp"
     const b = req.body as Record<string, string>;
     const pwOk = Boolean(this.cfg.adminPassword) && safeEqual(b.password ?? '', this.cfg.adminPassword!);
     const secret = ownerTotpSecret();
-    const otpOk = !secret || verifyTotp(secret, b.otp ?? '');
-    if (!pwOk || !otpOk) {
+    // A code works once, so it is only checked (and used up) with the right password.
+    if (!pwOk || (secret && !verifyTotp(secret, b.otp ?? ''))) {
       console.warn(`[auth] failed operator login from ${req.ip}`);
       logAccess({ actor: 'Betreiber', action: 'login_fehlgeschlagen', ip: req.ip, detail: 'KI-Client' });
-      return void res.status(401).send(this.loginPage(client, params, pwOk ? 'Falscher Code.' : 'Falsches Passwort.', true));
+      return void res.status(401).send(this.loginPage(client, params, secret ? 'Passwort oder Code ist falsch.' : 'Falsches Passwort.', true));
     }
     this.complete(res, client, params, { workspaceId: OWNER_WS, actor: 'Betreiber', role: 'owner' }, req.ip);
   };
@@ -202,14 +234,44 @@ ${totp ? '<label for="otp">Code aus der Authenticator-App</label><input id="otp"
     startSso(res, site, { purpose: 'oauth', ref: id });
   };
 
-  /** Called after a successful WordPress SSO for purpose "oauth". */
-  completeFromSso(res: Response, ref: string, grant: Grant, ip?: string) {
+  /**
+   * Called after a successful WordPress SSO for purpose "oauth". Any website can
+   * start this sign-in for an administrator who is logged in to WordPress, and
+   * anyone can register a client. So access is only granted after a click on a
+   * page that names the client, where it sends the access and the account.
+   */
+  askConsent(res: Response, ref: string, grant: Grant) {
     const p = this.pending.get(ref);
     this.pending.delete(ref);
     const client = p ? this.client(p.clientId) : undefined;
     if (!p || !client || p.expires < Date.now()) return void res.status(400).send('Die Anmeldung ist abgelaufen. Bitte im KI-Client erneut verbinden.');
-    this.complete(res, client, p.params, grant, ip);
+    const ticket = randomToken(24);
+    const binding = randomToken(24);
+    this.consents.set(ticket, { clientId: p.clientId, params: p.params, grant, binding, expires: Date.now() + 10 * 60 * 1000 });
+    res.setHeader('Cache-Control', 'no-store');
+    res.cookie(CONSENT_COOKIE, binding, { httpOnly: true, secure: (this.cfg.publicUrl ?? '').startsWith('https://'), sameSite: 'lax', path: '/oauth', maxAge: 10 * 60 * 1000 });
+    res.status(200).send(this.consentPage(client, p.params, grant, ticket));
   }
+
+  /** POST /oauth/consent – the user allowed or refused the AI client. */
+  consentHandler = async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const ticket = String(req.body?.ticket ?? '');
+    const c = this.consents.get(ticket);
+    const client = c ? this.client(c.clientId) : undefined;
+    const cookie = (req.headers.cookie ?? '').split(';').map((x) => x.trim()).find((x) => x.startsWith(`${CONSENT_COOKIE}=`))?.slice(CONSENT_COOKIE.length + 1);
+    if (!c || !client || c.expires < Date.now() || !cookie || !safeEqual(cookie, c.binding)) {
+      return void res.status(400).send('Die Anmeldung ist abgelaufen oder wurde in einem anderen Browser gestartet. Bitte im KI-Client erneut verbinden.');
+    }
+    this.consents.delete(ticket);
+    res.clearCookie(CONSENT_COOKIE, { path: '/oauth' });
+    if (req.body.decision === 'allow') return this.complete(res, client, c.params, c.grant, req.ip);
+    logAccess({ workspaceId: c.grant.workspaceId, actor: c.grant.actor, action: 'ki_client_abgelehnt', ip: req.ip, detail: client.client_name ?? client.client_id });
+    const target = new URL(c.params.redirectUri);
+    target.searchParams.set('error', 'access_denied');
+    if (c.params.state) target.searchParams.set('state', c.params.state);
+    res.redirect(303, target.href);
+  };
 
   private complete(res: Response, client: OAuthClientInformationFull, params: AuthorizationParams, grant: Grant, ip?: string) {
     const code = randomToken();

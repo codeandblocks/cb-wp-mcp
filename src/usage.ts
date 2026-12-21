@@ -6,7 +6,7 @@
  * limit per site; without one the site is unlimited (current free plan).
  * Only numbers are stored, never what a call did.
  */
-import { all, get, run } from './db.js';
+import { all, get, run, tx } from './db.js';
 
 export const USAGE_DAYS = 400;
 
@@ -29,19 +29,52 @@ export function siteUsage(wsId: string, siteId: string): SiteUsage {
   return { today: sum?.today ?? 0, month: sum?.month ?? 0, limit: site?.call_limit ?? null };
 }
 
-export function limitReached(wsId: string, siteId: string): string | undefined {
-  const u = siteUsage(wsId, siteId);
-  if (u.limit === null || u.today < u.limit) return undefined;
-  return `Daily call limit reached for site "${siteId}" (${u.limit} calls per day). Nothing was changed. The limit resets at midnight (Europe/Vienna). Tell the user; do not retry before then.`;
+const limitMessage = (siteId: string, limit: number) =>
+  `Daily call limit reached for site "${siteId}" (${limit} calls per day). Nothing was changed. The limit resets at midnight (Europe/Vienna). Tell the user; do not retry before then.`;
+
+export type Reservation = { limited: string } | { limited?: undefined; giveBack: () => void };
+
+/**
+ * Counts one call per site before it runs. Checking and counting happen in one
+ * step, so parallel calls cannot get past the limit. A call that fails or waits
+ * for approval is given back.
+ */
+export function reserveCalls(wsId: string, siteIds: string[]): Reservation {
+  const day = usageDay();
+  return tx(() => {
+    for (const id of siteIds) {
+      const u = siteUsage(wsId, id);
+      if (u.limit !== null && u.today >= u.limit) return { limited: limitMessage(id, u.limit) };
+    }
+    for (const id of siteIds) {
+      run(
+        `INSERT INTO usage (site_id, workspace_id, day, calls)
+         SELECT id, workspace_id, :day, 1 FROM sites WHERE id = :id AND workspace_id = :ws
+         ON CONFLICT(site_id, day) DO UPDATE SET calls = calls + 1`,
+        { id, ws: wsId, day },
+      );
+    }
+    return {
+      giveBack: () => {
+        for (const id of siteIds) run('UPDATE usage SET calls = calls - 1 WHERE site_id = :id AND workspace_id = :ws AND day = :day AND calls > 0', { id, ws: wsId, day });
+      },
+    };
+  });
 }
 
-export function countCall(wsId: string, siteId: string) {
-  run(
-    `INSERT INTO usage (site_id, workspace_id, day, calls)
-     SELECT id, workspace_id, :day, 1 FROM sites WHERE id = :id AND workspace_id = :ws
-     ON CONFLICT(site_id, day) DO UPDATE SET calls = calls + 1`,
-    { id: siteId, ws: wsId, day: usageDay() },
-  );
+/** A disconnected site keeps its limit and today's calls, so connecting it again does not reset them. */
+export function keepLimit(wsId: string, siteId: string, key: string) {
+  const u = siteUsage(wsId, siteId);
+  if (u.limit === null) return;
+  run('INSERT OR REPLACE INTO kept_limits (workspace_id, site_key, call_limit, day, calls) VALUES (:ws, :key, :limit, :day, :calls)', { ws: wsId, key, limit: u.limit, day: usageDay(), calls: u.today });
+}
+
+export function restoreLimit(wsId: string, siteId: string, key: string) {
+  const k = get<{ call_limit: number; day: string; calls: number }>('SELECT call_limit, day, calls FROM kept_limits WHERE workspace_id = :ws AND site_key = :key', { ws: wsId, key });
+  if (!k) return;
+  setCallLimit(siteId, k.call_limit);
+  if (k.day === usageDay()) run('INSERT OR REPLACE INTO usage (site_id, workspace_id, day, calls) VALUES (:id, :ws, :day, :calls)', { id: siteId, ws: wsId, day: k.day, calls: k.calls });
+  run('DELETE FROM kept_limits WHERE workspace_id = :ws AND site_key = :key', { ws: wsId, key });
 }
 
 /** null = unlimited */

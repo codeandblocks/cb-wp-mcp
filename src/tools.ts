@@ -6,14 +6,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { APP_NAME, APP_VERSION, config } from './config.js';
 import { allSiteHosts, currentSites, getClient, WPError, type Query, type WPClient } from './wp.js';
-import { guardedFetch, readLimited, safeFetch, USER_AGENT } from './net.js';
+import { MAX_PAGE_BYTES, guardedFetch, readLimited, readText, safeFetch, USER_AGENT } from './net.js';
+import { assertGenericRoute, assertNotBlocked, assertPlainRequest, contentRoute } from './routes.js';
+import { htmlToText, pageTitle, stripTags } from './text.js';
 import { registerExtraTools, trackUnsplashDownload } from './extras.js';
 import { record } from './activity.js';
-import { gate, needsApproval } from './approvals.js';
+import { NotExecuted, gate, needsApproval } from './approvals.js';
 import { APPROVAL_TOOLS, getSettings, isBlocked, isReadOnly } from './workspaces.js';
 import { MASK_EXEMPT, maskText, personalDataDenied, unmaskDeep } from './pii.js';
 import { ctx } from './context.js';
-import { countCall, limitReached } from './usage.js';
+import { reserveCalls, type Reservation } from './usage.js';
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
@@ -75,7 +77,7 @@ function decode(s: string): string {
   return s.replace(/&[#\w]+;/g, (m) => ENTITIES[m] ?? m);
 }
 function plain(html: unknown): string {
-  return decode(String(html ?? '').replace(/<[^>]*>/g, '')).trim();
+  return decode(stripTags(String(html ?? ''), '')).trim();
 }
 
 /** Turn {raw, rendered} objects into raw strings and drop REST noise. */
@@ -97,14 +99,12 @@ function clean(obj: any, includeRendered = false): any {
   return result;
 }
 
-function ns(namespace?: string): string {
-  return `/${(namespace ?? 'wp/v2').replace(/^\/+|\/+$/g, '')}`;
-}
-
 function segment(v: string, label: string): string {
   if (!/^[\w.\-]+$/.test(v)) throw new Error(`Invalid ${label} "${v}"`);
   return v;
 }
+
+const checkType = (a: any) => void contentRoute(a.namespace, a.type, true);
 
 const site = z.string().optional().describe('Site id from list_sites. Omit for the default (first) site.');
 const typeParam = z
@@ -168,6 +168,8 @@ export interface ToolOpts {
   /** Has read and write actions: always registered, write actions check READ_ONLY themselves. */
   mixed?: boolean;
   destructive?: boolean;
+  /** Refuses arguments before anything happens (no approval, no call counted). */
+  check?: (args: any) => void;
 }
 
 export function buildServer(): McpServer {
@@ -196,34 +198,45 @@ export function buildServer(): McpServer {
       async (args: any) => {
         const started = Date.now();
         let a: Record<string, any> = args ?? {};
-        const siteId: string | undefined = typeof a.site === 'string' ? a.site : currentSites()[0]?.id;
+        const siteId: string | undefined = a.site || currentSites()[0]?.id; // "" means the default site, like in getClient
         const isWrite = isWriteCall(opts, a);
         const summary = describeCall(opts.title, a);
+        let reserved: Reservation | undefined;
+        const giveBack = () => reserved?.limited === undefined && reserved?.giveBack();
         try {
           const denied = personalDataDenied(name, a);
           if (denied) return out(denied);
           a = unmaskDeep(a);
+          opts.check?.(a);
+          // Before the approval: nobody should approve a call that is then refused.
+          if (perSite && siteId) {
+            reserved = reserveCalls(ctx().workspaceId, a.all_sites ? currentSites().map((s) => s.id) : [siteId]);
+            if (reserved.limited !== undefined) return fail(new Error(reserved.limited), false);
+          }
           if (isWrite && needsApproval(name, a)) {
             const g = await gate(name, siteId, a, summary);
-            if (!g.proceed) return out(g.message);
+            if (!g.proceed) {
+              giveBack();
+              return out(g.message);
+            }
           }
-          const limited = perSite && siteId ? limitReached(ctx().workspaceId, siteId) : undefined;
-          if (limited) return fail(new Error(limited), false);
           const result = await handler(a);
-          if (perSite && siteId && !(typeof result === 'string' && result.startsWith('APPROVAL REQUIRED'))) countCall(ctx().workspaceId, siteId);
+          if (result instanceof NotExecuted) {
+            giveBack();
+            return out(result.message);
+          }
           console.log(`[tool] ${name} site=${siteId ?? '-'} ok ${Date.now() - started}ms`);
-          if (isWrite && !(typeof result === 'string' && result.startsWith('APPROVAL REQUIRED'))) {
+          if (isWrite) {
             const ref = resultRef(result);
             record({ site: siteId, tool: name, kind: 'change', status: 'ok', summary: ref.title ? `${summary} – ${ref.title}` : summary, source: 'mcp', ms: Date.now() - started, link: ref.link, edit_link: ref.edit, object_id: ref.id });
           }
           return out(result, name);
         } catch (e) {
-          const msg = (e as Error)?.message ?? String(e);
+          giveBack();
           console.log(`[tool] ${name} site=${siteId ?? '-'} error ${Date.now() - started}ms`);
           if (isWrite) record({ site: siteId, tool: name, kind: 'change', status: 'error', summary: `${summary} – Fehler`, source: 'mcp', ms: Date.now() - started });
           const r = fail(e, opts.description.startsWith('[Bridge]'));
           if (!MASK_EXEMPT.has(name) && getSettings().pii.mask) r.content[0].text = maskText(r.content[0].text).text;
-          void msg;
           return r;
         }
       },
@@ -359,7 +372,7 @@ export function buildServer(): McpServer {
         _fields: 'id,type,status,slug,title,date,modified,link,parent,author,menu_order,template',
         ...(a.extra_query ?? {}),
       };
-      const res = await wp.get(`${ns(a.namespace)}/${segment(a.type, 'type')}`, query);
+      const res = await wp.get(contentRoute(a.namespace, a.type, false), query);
       return { total: res.total, total_pages: res.totalPages, page: a.page, items: clean(res.data) };
     },
   );
@@ -379,7 +392,7 @@ export function buildServer(): McpServer {
     },
     async (a) => {
       const wp = getClient(a.site);
-      const res = await wp.get(`${ns(a.namespace)}/${segment(a.type, 'type')}/${a.id}`, { context: 'edit' });
+      const res = await wp.get(`${contentRoute(a.namespace, a.type, false)}/${a.id}`, { context: 'edit' });
       return clean(res.data, a.include_rendered);
     },
   );
@@ -422,7 +435,7 @@ export function buildServer(): McpServer {
       const wp = getClient(a.site);
       const body = bodyFrom(a);
       if (!body.status) body.status = 'draft';
-      const res = await wp.post(`${ns(a.namespace)}/${segment(a.type, 'type')}`, body, { context: 'edit' });
+      const res = await wp.post(contentRoute(a.namespace, a.type, true), body, { context: 'edit' });
       const d = clean(res.data);
       return { id: d.id, status: d.status, link: d.link, title: d.title, slug: d.slug, edit_url: `${wp.site.url}/wp-admin/post.php?post=${d.id}&action=edit` };
     },
@@ -440,7 +453,7 @@ export function buildServer(): McpServer {
       const wp = getClient(a.site);
       const body = bodyFrom(a);
       if (Object.keys(body).length === 0) throw new Error('Nothing to update');
-      const res = await wp.post(`${ns(a.namespace)}/${segment(a.type, 'type')}/${a.id}`, body, { context: 'edit' });
+      const res = await wp.post(`${contentRoute(a.namespace, a.type, true)}/${a.id}`, body, { context: 'edit' });
       const d = clean(res.data);
       return { id: d.id, status: d.status, link: d.link, title: d.title, modified: d.modified, updated_fields: Object.keys(body) };
     },
@@ -454,10 +467,11 @@ export function buildServer(): McpServer {
       input: { site, type: typeParam, namespace: namespaceParam, id: z.number().int(), force: z.boolean().default(false) },
       write: true,
       destructive: true,
+      check: checkType,
     },
     async (a) => {
       const wp = getClient(a.site);
-      const res = await wp.delete(`${ns(a.namespace)}/${segment(a.type, 'type')}/${a.id}`, { force: a.force || undefined });
+      const res = await wp.delete(`${contentRoute(a.namespace, a.type, true)}/${a.id}`, { force: a.force || undefined });
       return { deleted: a.force, trashed: !a.force, id: a.id, status: (res.data as any)?.status ?? (res.data as any)?.previous?.status };
     },
   );
@@ -482,7 +496,7 @@ export function buildServer(): McpServer {
     },
     async (a) => {
       const wp = getClient(a.site);
-      const res = await wp.get(`${ns(a.namespace)}/${segment(a.taxonomy, 'taxonomy')}`, {
+      const res = await wp.get(contentRoute(a.namespace, a.taxonomy, false), {
         search: a.search,
         parent: a.parent,
         hide_empty: a.hide_empty,
@@ -515,7 +529,7 @@ export function buildServer(): McpServer {
     },
     async (a) => {
       const wp = getClient(a.site);
-      const base = `${ns(a.namespace)}/${segment(a.taxonomy, 'taxonomy')}`;
+      const base = contentRoute(a.namespace, a.taxonomy, true);
       const body: Record<string, unknown> = {};
       for (const k of ['name', 'slug', 'description', 'parent'] as const) if (a[k] !== undefined) body[k] = a[k];
       if (a.action === 'create') {
@@ -734,11 +748,15 @@ export function buildServer(): McpServer {
       },
       mixed: true,
       destructive: true,
+      check: (a) => {
+        assertPlainRequest(a.path, a.query);
+        assertGenericRoute(a.path);
+        assertNotBlocked(a.method, a.path, isBlocked);
+      },
     },
     async (a) => {
       if (isReadOnly() && a.method !== 'GET') throw new Error('Server is in READ_ONLY mode – only GET is allowed');
       if (!a.path.startsWith('/')) throw new Error('path must start with "/"');
-      if (a.path.includes('..')) throw new Error('Invalid path');
       const wp = getClient(a.site);
       const res = await wp.request(a.method, a.path, { query: a.query, body: a.body });
       return {
@@ -766,20 +784,14 @@ export function buildServer(): McpServer {
     async (a) => {
       const wp = getClient(a.site);
       const url = new URL(a.path, `${wp.site.url}/`);
-      if (url.hostname !== wp.host) throw new Error(`Only URLs on ${wp.host} are allowed`);
+      if (url.host !== new URL(wp.site.url).host) throw new Error(`Only URLs on ${wp.host} are allowed`);
       if (a.bust_cache) url.searchParams.set('cbmcp_nocache', Date.now().toString(36));
       const res = await guardedFetch(url, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(45_000) }, { sameHost: true });
-      const html = await res.text();
-      const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+      const html = await readText(res, MAX_PAGE_BYTES);
+      const title = pageTitle(html);
       let body = html;
       if (a.mode === 'text') {
-        body = decode(
-          html
-            .replace(/<head[\s\S]*?<\/head>/i, ' ')
-            .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, ' ')
-            .replace(/<\/(p|div|h[1-6]|li|tr|section|article|header|footer|br)>/gi, '\n')
-            .replace(/<[^>]+>/g, ' '),
-        )
+        body = decode(htmlToText(html))
           .replace(/[ \t]+/g, ' ')
           .replace(/\n\s*\n+/g, '\n')
           .trim();
@@ -787,7 +799,7 @@ export function buildServer(): McpServer {
       return {
         status: res.status,
         url: res.url,
-        title: title ? decode(title.trim()) : undefined,
+        title: title ? decode(title) : undefined,
         length: body.length,
         content: body.length > a.max_chars ? `${body.slice(0, a.max_chars)}\n[… truncated]` : body,
       };

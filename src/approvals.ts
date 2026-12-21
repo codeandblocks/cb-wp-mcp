@@ -119,6 +119,11 @@ export function exportApprovals(wsId: string): Approval[] {
   return all('SELECT * FROM approvals WHERE workspace_id = :ws ORDER BY created', { ws: wsId }).map(rowTo);
 }
 
+/** Returned by a tool that asked for approval itself and did not run. */
+export class NotExecuted {
+  constructor(readonly message: string) {}
+}
+
 export type GateResult = { proceed: true } | { proceed: false; message: string };
 
 export async function gate(tool: string, site: string | undefined, args: Record<string, unknown>, summary: string): Promise<GateResult> {

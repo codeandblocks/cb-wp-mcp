@@ -25,6 +25,7 @@ import { APP_PASSWORD_ID, APP_PASSWORD_NAME, authorizeUrl, confirmToBridge, disc
 import { disableOwnerTotp, enableOwnerTotp, newTotpSecret, ownerTotpEnabled, ownerTotpSecret, totpQrSvg, verifyTotp } from './totp.js';
 import { maskText } from './pii.js';
 import { keyInDataVolume, safeEqual } from './crypto.js';
+import { webUrl } from './text.js';
 
 // ---------- helpers ----------
 
@@ -226,7 +227,7 @@ function activityTable(list: activity.ActivityEvent[], withSite: boolean) {
   return `<table><thead><tr><th>Zeit</th>${withSite ? '<th>Seite</th>' : ''}<th>Aktion</th><th>Wer</th><th>Status</th><th></th></tr></thead><tbody>${list
     .map(
       (e) =>
-        `<tr><td class="nowrap small">${esc(fmtDate(e.ts))}</td>${withSite ? `<td class="small">${esc(e.site ? (names.get(e.site) ?? e.site) : '–')}</td>` : ''}<td><code class="small">${esc(e.tool)}</code> ${esc(e.summary)}</td><td class="small muted">${esc(e.actor ?? '')}${e.source === 'ui' ? ' <span class="pill">Portal</span>' : ''}</td><td>${statusPill(e.status)}</td><td class="nowrap small">${e.link ? `<a href="${esc(e.link)}" target="_blank" rel="noopener">${e.kind === 'approval' ? 'Öffnen' : 'Ansehen'}</a>` : ''}${e.edit_link ? ` · <a href="${esc(e.edit_link)}" target="_blank" rel="noopener">Bearbeiten</a>` : ''}</td></tr>`,
+        `<tr><td class="nowrap small">${esc(fmtDate(e.ts))}</td>${withSite ? `<td class="small">${esc(e.site ? (names.get(e.site) ?? e.site) : '–')}</td>` : ''}<td><code class="small">${esc(e.tool)}</code> ${esc(e.summary)}</td><td class="small muted">${esc(e.actor ?? '')}${e.source === 'ui' ? ' <span class="pill">Portal</span>' : ''}</td><td>${statusPill(e.status)}</td><td class="nowrap small">${webUrl(e.link) ? `<a href="${esc(e.link)}" target="_blank" rel="noopener">${e.kind === 'approval' ? 'Öffnen' : 'Ansehen'}</a>` : ''}${webUrl(e.edit_link) ? ` · <a href="${esc(e.edit_link)}" target="_blank" rel="noopener">Bearbeiten</a>` : ''}</td></tr>`,
     )
     .join('')}</tbody></table>`;
 }
@@ -249,6 +250,7 @@ function accessTable(list: activity.AccessEntry[], withWs: boolean) {
     login_fehlgeschlagen: 'Fehlgeschlagene Anmeldung',
     workspace_geoeffnet: 'Betreiber hat den Bereich geöffnet',
     ki_client_verbunden: 'KI-Client verbunden',
+    ki_client_abgelehnt: 'KI-Client abgelehnt',
     export: 'Datenexport',
     token_erstellt: 'Token erstellt',
     token_geloescht: 'Token gelöscht',

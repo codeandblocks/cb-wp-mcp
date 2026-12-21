@@ -9,13 +9,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { parse, type HTMLElement } from 'node-html-parser';
 import { config } from './config.js';
 import { currentSites, getClient } from './wp.js';
 import { getKey, isReadOnly } from './workspaces.js';
-import { USER_AGENT, guardedFetch } from './net.js';
+import { MAX_PAGE_BYTES, USER_AGENT, guardedFetch, readText } from './net.js';
+import { stripTags } from './text.js';
+import { analyseInThread } from './audit.js';
 import type { Handler, ToolOpts } from './tools.js';
-import { gate, toolGated } from './approvals.js';
+import { NotExecuted, gate, toolGated } from './approvals.js';
 
 type ToolFn = (name: string, opts: ToolOpts, handler: Handler) => void;
 
@@ -92,7 +93,7 @@ function textPreview(settings: any): string | undefined {
   if (!settings || typeof settings !== 'object') return undefined;
   for (const k of ['title', 'heading', 'editor', 'text', 'content', 'description', 'button_text', 'label', 'html', 'tag']) {
     const v = settings[k];
-    if (typeof v === 'string' && v.trim()) return v.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 70);
+    if (typeof v === 'string' && v.trim()) return stripTags(v.slice(0, 5000)).replace(/\s+/g, ' ').trim().slice(0, 70);
   }
   return undefined;
 }
@@ -196,152 +197,12 @@ export function deleteSkill(name: string): boolean {
 
 // ---------- page audit ----------
 
-const PLACEHOLDERS: [RegExp, string][] = [
-  [/lorem ipsum|dolor sit amet|consectetur adipiscing/i, 'Lorem ipsum'],
-  [/add your heading text here/i, 'Elementor default heading'],
-  [/click edit button to change this text/i, 'Elementor default text'],
-  [/your title goes here|your content goes here/i, 'Divi default text'],
-  [/\b(your|add your|insert your) (text|heading|title|content|description) here\b/i, 'Placeholder text'],
-  [/\b(ihr|dein|deine|ihre) (text|überschrift|titel|inhalt) (hier|steht hier)\b/i, 'Platzhaltertext'],
-  [/\bbutton text\b|\bclick here\b|\bread more\b(?=\s*$)/i, 'Generic button text'],
-  [/\bsample page\b|\bhello world!/i, 'WordPress sample content'],
-  [/\b[\w.+-]+@example\.(com|org|net)\b|\bexample\.com\b/i, 'example.com address'],
-  [/\b(555[-. ]\d{4}|123[-. ]456[-. ]7890|\+?1? ?\(?555\)?[-. ]\d{3}[-. ]\d{4})\b/, 'Dummy phone number'],
-  [/\b(john|jane) doe\b|\bmax mustermann\b|\bmusterstra(ss|ß)e\b/i, 'Dummy name/address'],
-];
-
+/** The analysis runs in its own thread with a time limit (see audit.ts). */
 async function auditPage(url: URL) {
   const started = Date.now();
   const res = await guardedFetch(url, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(45_000) }, { sameHost: true });
-  const html = await res.text();
-  const ms = Date.now() - started;
-  const root = parse(html, { comment: false, blockTextElements: { script: false, style: false, noscript: false, pre: true } });
-  const attr = (sel: string, a: string) => root.querySelector(sel)?.getAttribute(a)?.trim();
-  const isHttps = url.protocol === 'https:';
-
-  const og: Record<string, string> = {};
-  for (const m of root.querySelectorAll('meta[property^="og:"], meta[name^="twitter:"]')) {
-    const k = m.getAttribute('property') ?? m.getAttribute('name');
-    if (k) og[k] = m.getAttribute('content') ?? '';
-  }
-
-  const headings = root.querySelectorAll('h1,h2,h3,h4,h5,h6').map((h) => ({
-    level: Number(h.tagName.slice(1)),
-    text: h.text.replace(/\s+/g, ' ').trim().slice(0, 120),
-  }));
-  const h1 = headings.filter((h) => h.level === 1);
-  const skipped: string[] = [];
-  for (let i = 1; i < headings.length; i++) {
-    if (headings[i].level > headings[i - 1].level + 1) skipped.push(`h${headings[i - 1].level} → h${headings[i].level} ("${headings[i].text.slice(0, 40)}")`);
-  }
-
-  const imgs = root.querySelectorAll('img');
-  const missingAlt = imgs
-    .filter((i) => {
-      const alt = i.getAttribute('alt');
-      return alt === undefined || alt.trim() === '';
-    })
-    .map((i) => i.getAttribute('src') ?? i.getAttribute('data-src') ?? '')
-    .filter((s) => s && !s.startsWith('data:'))
-    .slice(0, 40);
-
-  const host = url.hostname;
-  const dead: { text: string; href: string | undefined }[] = [];
-  let internal = 0;
-  let external = 0;
-  for (const a of root.querySelectorAll('a')) {
-    const href = a.getAttribute('href')?.trim();
-    const text = (a.text || a.getAttribute('aria-label') || a.querySelector('img')?.getAttribute('alt') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-    if (!href || href === '#' || /^javascript:/i.test(href) || /example\.(com|org)/i.test(href)) {
-      if (!a.getAttribute('data-toggle') && !a.getAttribute('aria-controls') && !a.getAttribute('role')) dead.push({ text, href });
-      continue;
-    }
-    if (href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) continue;
-    try {
-      new URL(href, url).hostname === host ? internal++ : external++;
-    } catch {
-      dead.push({ text, href });
-    }
-  }
-
-  const mixed = isHttps
-    ? root
-        .querySelectorAll('img[src^="http:"], script[src^="http:"], link[href^="http:"][rel="stylesheet"], iframe[src^="http:"]')
-        .map((e) => e.getAttribute('src') ?? e.getAttribute('href'))
-        .slice(0, 20)
-    : [];
-
-  const body = (root.querySelector('body') as HTMLElement | null) ?? root;
-  const text = body.structuredText;
-  const placeholders: { type: string; snippet: string }[] = [];
-  for (const [re, type] of PLACEHOLDERS) {
-    const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
-    let m: RegExpExecArray | null;
-    let n = 0;
-    let lastEnd = -1000;
-    while ((m = g.exec(text)) && n < 3) {
-      if (m.index - lastEnd < 80) continue; // same passage already reported
-      lastEnd = m.index + m[0].length;
-      placeholders.push({ type, snippet: text.slice(Math.max(0, m.index - 40), m.index + m[0].length + 40).replace(/\s+/g, ' ').trim() });
-      n++;
-    }
-  }
-
-  const robots = attr('meta[name="robots"]', 'content') ?? '';
-  const xRobots = res.headers.get('x-robots-tag') ?? '';
-  const bodyClass = body.getAttribute?.('class') ?? '';
-  const builders = [
-    [/elementor/, 'Elementor'],
-    [/et_pb|et-db|divi/, 'Divi'],
-    [/brxe-|bricks/, 'Bricks'],
-    [/fl-builder/, 'Beaver Builder'],
-    [/siteorigin-panels/, 'SiteOrigin'],
-    [/breakdance/, 'Breakdance'],
-    [/seedprod/, 'SeedProd'],
-    [/pagelayer/, 'Pagelayer'],
-    [/wp-block-|wp-site-blocks/, 'Blocks (Gutenberg)'],
-  ]
-    .filter(([re]) => (re as RegExp).test(html.slice(0, 400000)))
-    .map(([, n]) => n);
-
-  const issues: string[] = [];
-  if (res.status >= 400) issues.push(`HTTP status ${res.status}`);
-  if (!root.querySelector('title')?.text.trim()) issues.push('Missing <title>');
-  if (!attr('meta[name="description"]', 'content')) issues.push('Missing meta description');
-  if (h1.length === 0) issues.push('No H1');
-  if (h1.length > 1) issues.push(`${h1.length} H1 headings`);
-  if (skipped.length) issues.push(`${skipped.length} skipped heading level(s)`);
-  if (missingAlt.length) issues.push(`${missingAlt.length} image(s) without alt text`);
-  if (dead.length) issues.push(`${dead.length} dead/placeholder link(s)`);
-  if (placeholders.length) issues.push(`${placeholders.length} placeholder text hit(s)`);
-  if (mixed.length) issues.push(`${mixed.length} insecure http:// resource(s)`);
-  if (/noindex/i.test(robots + xRobots)) issues.push('Page is set to noindex');
-  if (!og['og:image']) issues.push('No og:image (social share preview)');
-
-  return {
-    url: res.url,
-    status: res.status,
-    response_ms: ms,
-    html_kb: Math.round(html.length / 1024),
-    issues,
-    seo: {
-      title: root.querySelector('title')?.text.trim(),
-      description: attr('meta[name="description"]', 'content'),
-      robots: robots || undefined,
-      x_robots_tag: xRobots || undefined,
-      canonical: attr('link[rel="canonical"]', 'href'),
-      lang: root.querySelector('html')?.getAttribute('lang'),
-      social: og,
-    },
-    headings: { h1: h1.map((h) => h.text), skipped_levels: skipped, outline: headings.slice(0, 60) },
-    images: { total: imgs.length, missing_alt: missingAlt },
-    links: { internal, external, dead: dead.slice(0, 40) },
-    placeholders: placeholders.slice(0, 40),
-    mixed_content: mixed,
-    forms: root.querySelectorAll('form').length,
-    builders,
-    body_class: bodyClass.slice(0, 300) || undefined,
-  };
+  const html = await readText(res, MAX_PAGE_BYTES);
+  return analyseInThread({ html, pageUrl: url.href, finalUrl: res.url, status: res.status, xRobots: res.headers.get('x-robots-tag') ?? '', ms: Date.now() - started });
 }
 
 // ---------- images ----------
@@ -546,7 +407,7 @@ export function registerExtraTools(tool: ToolFn) {
         'SELECT/SHOW/DESCRIBE/EXPLAIN always work (LIMIT added automatically). INSERT/UPDATE/DELETE/REPLACE need allow_write=true and the site owner must enable CBMCP_ALLOW_DB_WRITE in wp-config.php. No schema changes. Prefer REST APIs/abilities for writes.',
       input: {
         site,
-        sql: z.string().min(6),
+        sql: z.string().min(6).max(50_000),
         max_rows: z.number().int().min(1).max(2000).default(200),
         allow_write: z.boolean().default(false),
       },
@@ -605,7 +466,7 @@ export function registerExtraTools(tool: ToolFn) {
       if (isReadOnly() && method !== 'GET') throw new Error('Server is in READ_ONLY mode – only read-only abilities can run');
       if (method !== 'GET' && toolGated('run_ability')) {
         const g = await gate('run_ability', a.site, a, `Ability ${a.name} (${ann.destructive ? 'destruktiv' : 'schreibend'})`);
-        if (!g.proceed) return g.message;
+        if (!g.proceed) return new NotExecuted(g.message);
       }
       const route = `/wp-abilities/v1/abilities/${a.name}/run`;
       const res =

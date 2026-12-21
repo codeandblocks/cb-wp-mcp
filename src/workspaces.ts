@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, type SiteConfig } from './config.js';
 import { all, get, getMeta, run, setMeta, tx } from './db.js';
+import { keepLimit, restoreLimit } from './usage.js';
 import { ctx, maybeCtx } from './context.js';
 import { randomToken, seal, sha256, unseal, type Enc } from './crypto.js';
 
@@ -193,7 +194,7 @@ export function workspaceByCode(code: string): Workspace | undefined {
 export function deleteWorkspaceRows(id: string) {
   if (id === OWNER_WS) throw new Error('Der eigene Workspace kann nicht gelöscht werden.');
   tx(() => {
-    for (const t of ['sites', 'secrets', 'tokens', 'activity', 'approvals', 'pii_tokens', 'usage']) run(`DELETE FROM ${t} WHERE workspace_id = :id`, { id });
+    for (const t of ['sites', 'secrets', 'tokens', 'activity', 'approvals', 'pii_tokens', 'usage', 'kept_limits']) run(`DELETE FROM ${t} WHERE workspace_id = :id`, { id });
     run('DELETE FROM workspaces WHERE id = :id', { id });
   });
   changed(id);
@@ -301,13 +302,32 @@ export function getSite(id: string, wsId = ctx().workspaceId): SiteInfo | undefi
   return listSites(wsId).find((s) => s.id === id);
 }
 
-export const normUrl = (u: string) => u.trim().replace(/\/+$/, '').replace(/^http:\/\//i, 'https://').toLowerCase();
+/** Same key = same site: without protocol, www and a slash at the end. undefined for a broken address. */
+export function siteKey(input: string): string | undefined {
+  const raw = input.trim();
+  if (!raw) return undefined;
+  try {
+    const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return `${u.host.toLowerCase().replace(/^www\./, '')}${u.pathname.toLowerCase().replace(/\/+$/, '')}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** All sites by address. If two rows share one, the older connection counts. */
+function sitesByKey(): Map<string, any> {
+  const rows = new Map<string, any>();
+  for (const r of all<any>('SELECT * FROM sites ORDER BY created_at')) {
+    const key = siteKey(r.url);
+    if (key && !rows.has(key)) rows.set(key, r);
+  }
+  return rows;
+}
 
 /** Look a site up by its URL across all workspaces (for SSO and connect). */
 export function siteByUrl(url: string): SiteInfo | undefined {
-  const target = normUrl(url);
-  const rows = all('SELECT * FROM sites');
-  const r = rows.find((x: any) => normUrl(x.url) === target || normUrl(x.url).replace('://www.', '://') === target.replace('://www.', '://'));
+  const key = siteKey(url);
+  const r = key ? sitesByKey().get(key) : undefined;
   return r ? rowToSite(r, false) : undefined;
 }
 
@@ -317,17 +337,8 @@ export function siteByUrl(url: string): SiteInfo | undefined {
  * (/wp-admin, /wp-login.php, a page). The sign-in always goes to the stored URL.
  */
 export function siteForLogin(input: string): SiteInfo | undefined {
-  const raw = input.trim();
-  if (!raw) return undefined;
-  const key = (u: URL) => `${u.host.toLowerCase().replace(/^www\./, '')}${u.pathname.toLowerCase().replace(/\/+$/, '')}`;
-  let wanted: string;
-  try {
-    wanted = key(new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`));
-  } catch {
-    return undefined;
-  }
-  const rows = new Map(all<any>('SELECT * FROM sites').map((r) => [key(new URL(r.url)), r]));
-  for (let k = wanted; k; k = k.includes('/') ? k.slice(0, k.lastIndexOf('/')) : '') {
+  const rows = sitesByKey();
+  for (let k = siteKey(input) ?? ''; k; k = k.includes('/') ? k.slice(0, k.lastIndexOf('/')) : '') {
     const r = rows.get(k);
     if (r) return rowToSite(r, false);
   }
@@ -389,6 +400,7 @@ export function upsertSite(wsId: string, input: { name?: string; url: string; us
      VALUES (:id, :ws, :name, :url, :user, :secret, :rb, :pos, :src, :t, :t)`,
     { id, ws: wsId, name: input.name || new URL(url).hostname, url, user: input.user, secret: seal(input.appPassword), rb: input.restBase, pos, src: input.source ?? 'ui', t },
   );
+  restoreLimit(wsId, id, siteKey(url)!);
   changed(wsId);
   return id;
 }
@@ -407,6 +419,9 @@ export function makeDefault(wsId: string, id: string) {
 }
 
 export function removeSite(wsId: string, id: string): boolean {
+  const site = getSite(id, wsId);
+  const key = site && siteKey(site.url);
+  if (key) keepLimit(wsId, id, key);
   const r = run('DELETE FROM sites WHERE id = :id AND workspace_id = :ws', { id, ws: wsId });
   if (r.changes) {
     run('DELETE FROM usage WHERE site_id = :id AND workspace_id = :ws', { id, ws: wsId });

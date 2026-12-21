@@ -88,6 +88,7 @@ if (config.oauthEnabled && config.publicUrl && mcpUrl) {
   });
   app.post('/oauth/login', loginLimiter, express.urlencoded({ extended: false, limit: '20kb' }), provider.loginHandler);
   app.post('/oauth/sso', loginLimiter, express.urlencoded({ extended: false, limit: '20kb' }), provider.ssoHandler);
+  app.post('/oauth/consent', rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false }), express.urlencoded({ extended: false, limit: '2kb' }), provider.consentHandler);
 }
 
 // ---------- login with WordPress ----------
@@ -104,7 +105,7 @@ app.get('/sso/callback', ssoLimiter, async (req, res) => {
     const { state, user } = await finishSso(req, res);
     const actor = `${user.login}@${user.host} (WordPress)`;
     if (state.purpose === 'oauth') {
-      return provider.completeFromSso(res, state.ref ?? '', { workspaceId: state.workspaceId, actor, role: state.workspaceId === OWNER_WS ? 'owner' : 'customer' }, req.ip);
+      return provider.askConsent(res, state.ref ?? '', { workspaceId: state.workspaceId, actor, role: state.workspaceId === OWNER_WS ? 'owner' : 'customer' });
     }
     startPortalLogin(res, { workspaceId: state.workspaceId, siteId: state.siteId, actor });
   } catch (e) {

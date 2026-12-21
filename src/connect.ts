@@ -8,7 +8,9 @@
  */
 import crypto from 'node:crypto';
 import { config } from './config.js';
-import { USER_AGENT, guardedFetch } from './net.js';
+import { USER_AGENT, guardedFetch, readText } from './net.js';
+import { webUrl } from './text.js';
+import { siteKey } from './workspaces.js';
 import { WPClient } from './wp.js';
 
 export const APP_PASSWORD_NAME = 'Code & Blocks MCP';
@@ -34,7 +36,7 @@ export async function discover(rawUrl: string): Promise<Discovered> {
   const tryIndex = async (url: string) => {
     const r = await guardedFetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) }, { sameHost: true });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return (await r.json()) as any;
+    return JSON.parse(await readText(r, 2 * 1024 * 1024)) as any;
   };
   let index: any;
   let restBase = `${base}/wp-json`;
@@ -49,9 +51,12 @@ export async function discover(rawUrl: string): Promise<Discovered> {
     }
   }
   const auth = index?.authentication?.['application-passwords']?.endpoints?.authorization as string | undefined;
-  if (!auth) throw new Error('Anwendungspasswörter sind auf dieser Seite deaktiviert (z. B. durch ein Sicherheits-Plugin). Bitte dort erlauben.');
-  const home = String(index.home ?? index.url ?? base).replace(/\/+$/, '');
-  return { url: home, restBase: restBase === `${home}/wp-json` ? undefined : restBase, authUrl: auth, name: index.name as string | undefined };
+  if (!webUrl(auth)) throw new Error('Anwendungspasswörter sind auf dieser Seite deaktiviert (z. B. durch ein Sicherheits-Plugin). Bitte dort erlauben.');
+  // The site names its own address. It may only differ in spelling (www, https),
+  // otherwise a site could register under the address of another one.
+  const named = webUrl(index.home ?? index.url)?.replace(/\/+$/, '');
+  const home = named && siteKey(named) === siteKey(base) ? named : base;
+  return { url: home, restBase: restBase === `${home}/wp-json` ? undefined : restBase, authUrl: auth!, name: typeof index.name === 'string' ? index.name.slice(0, 200) : undefined };
 }
 
 export function authorizeUrl(d: Discovered, callback: string): string {
@@ -108,7 +113,7 @@ export async function confirmToBridge(url: string, user: string, password: strin
 
 /** Return URL must point to the connected site itself. */
 export function safeReturn(returnUrl: string | undefined, siteUrl: string): string | undefined {
-  if (!returnUrl) return undefined;
+  if (!returnUrl || !webUrl(returnUrl)) return undefined;
   try {
     return new URL(returnUrl).hostname === new URL(siteUrl).hostname ? returnUrl : undefined;
   } catch {
