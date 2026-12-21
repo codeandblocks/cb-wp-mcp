@@ -56,7 +56,8 @@ Weitere Seiten desselben Kunden: im Portal unter **Seiten** oder mit demselben C
 - Skills sind reine Textanleitungen. Sie werden nie ausgeführt, die KI kann sie nicht ändern, und sie heben keine Grenze und keine Freigabe auf. Das setzt der Server durch.
 - Der Betreiber kann in einen Kundenbereich hineinsehen, aber dort nichts ändern. Einstellungen, Datenschutz, Tokens und Freigaben entscheidet der Kunde.
 - **Ausgehende Anfragen** (WordPress-Seiten, Bilder, Bild-APIs) laufen über eine Schutzschicht: Interne Adressen (localhost, private Netze, Docker-Netz, Cloud-Metadaten) werden beim Verbindungsaufbau gesperrt, auch bei DNS-Tricks. Weiterleitungen von WordPress-Seiten sind nur auf denselben Host erlaubt. Ein Kunde kann den Server also nicht dazu bringen, andere Dienste auf dem VPS abzufragen.
-- `npm test` prüft Trennung, Schutz vor internen Adressen, Freigaben und Datenschutz automatisch (32 Tests).
+- `npm test` prüft Trennung, Schutz vor internen Adressen, Freigaben und Datenschutz automatisch (64 Tests).
+- **KI-Clients** bekommen erst Zugriff, wenn der angemeldete Administrator auf einer eigenen Seite „Erlauben“ klickt. Die Seite nennt den Client, das Ziel der Weiterleitung und das Konto.
 
 ---
 

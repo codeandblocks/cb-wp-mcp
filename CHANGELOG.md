@@ -2,6 +2,22 @@
 
 Code & Blocks WordPress MCP · Code & Blocks by Marijan
 
+## 1.4.1
+
+Sicherheitsupdate nach Code-Review und Security-Audit. Plugin bleibt bei 1.3.2.
+
+- **KI-Client erlauben:** Nach der Anmeldung mit WordPress fragt der Server, ob der KI-Client Zugriff bekommen soll. Bisher genügte es, dass ein Administrator angemeldet war und eine fremde Seite die Anmeldung auslöste.
+- **Freigaben und „Nur lesen“:** `_method` und `rest_route` sind in Anfragen gesperrt. Damit ließ sich aus einer Leseanfrage eine Schreibanfrage machen.
+- **Freie REST-Anfragen und Inhalts-Tools** erreichen keine Bridge- und Sammel-Endpunkte mehr. Benutzer, Plugins, Themes und Einstellungen lassen sich nicht mehr über die Inhalts-Tools ändern. Vom Betreiber gesperrte Tools bleiben auch über `rest_request` gesperrt.
+- **Datenschutz-Sperre** erkennt anders geschriebene Pfade (`%75sers`, `//`, `%5Fembed`).
+- **Interne Adressen:** IPv4-Adressen in IPv6-Schreibweise (`::ffff:127.0.0.1`, NAT64, 6to4) sind gesperrt.
+- **Verbinden:** Eine Website kann sich nicht mehr unter der Adresse einer anderen eintragen. Rücksprung-Adressen und Links nur noch mit http(s).
+- **Stabilität:** Größenlimits für Antworten von Websites, Textauswertung ohne lange Rechenzeiten, Seitenprüfung in einem eigenen Thread mit Zeitlimit.
+- **Tageslimit:** gilt auch bei gleichzeitigen Aufrufen, leerer Seiten-ID und `all_sites`, bleibt nach Trennen und neu Verbinden bestehen und verbraucht keine Freigaben mehr.
+- **Betreiber-Anmeldung für KI-Clients** verrät nicht mehr, ob das Passwort oder der Code falsch war.
+- **Abhängigkeiten:** node-html-parser 9, cross-spawn 7.1.2 (`npm audit` ohne Meldungen).
+- **Tests:** 64.
+
 ## 1.4.0
 
 Login zuverlässiger, Übersicht für den Betreiber, API-Calls pro Website. Plugin 1.3.2.

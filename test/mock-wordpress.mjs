@@ -5,9 +5,9 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 
-export function startMockWordPress({ port, name, user, password, serverUrl, internalUrl }) {
+export function startMockWordPress({ port, name, user, password, serverUrl, internalUrl, home }) {
   const auth = 'Basic ' + Buffer.from(`${user}:${password.replace(/\s/g, '')}`).toString('base64');
-  const state = { revoked: 0, writes: [], activity: [], link: null, ssoCodes: new Map(), appPasswords: [{ uuid: 'u1', app_id: '6f1c3c2e-6c2b-4e43-9d8f-2a9c0b5d7e11', name: 'Code & Blocks MCP', created: '2026-01-01T00:00:00' }] };
+  const state = { requests: [], revoked: 0, writes: [], activity: [], link: null, ssoCodes: new Map(), appPasswords: [{ uuid: 'u1', app_id: '6f1c3c2e-6c2b-4e43-9d8f-2a9c0b5d7e11', name: 'Code & Blocks MCP', created: '2026-01-01T00:00:00' }] };
   const base = `http://127.0.0.1:${port}`;
   const server = http.createServer((req, res) => {
     let body = '';
@@ -31,8 +31,11 @@ export function startMockWordPress({ port, name, user, password, serverUrl, inte
         return res.end();
       }
       const p = u.pathname.replace(/^\/wp-json/, '');
+      // WordPress core lets ?_method=… replace the HTTP method, also for GET
+      const method = u.searchParams.get('_method') ?? req.method;
+      if (req.headers.authorization) state.requests.push(`${method} ${decodeURIComponent(p)}`);
       if ((p === '/' || p === '') && !req.headers.authorization) {
-        return send(200, { name, url: base, home: base, authentication: { 'application-passwords': { endpoints: { authorization: `${base}/wp-admin/authorize-application.php` } } } });
+        return send(200, { name, url: base, home: home ?? base, authentication: { 'application-passwords': { endpoints: { authorization: `${base}/wp-admin/authorize-application.php` } } } });
       }
       if (req.headers.authorization !== auth) return send(401, { code: 'rest_not_logged_in', message: 'Not logged in' });
       const j = body && (req.headers['content-type'] ?? '').includes('json') ? JSON.parse(body) : {};
@@ -62,6 +65,8 @@ export function startMockWordPress({ port, name, user, password, serverUrl, inte
         return send(200, { logged: state.activity.length });
       }
       if (p === '/cbmcp/v1/info') return send(200, { bridge_version: '1.3.0', wp_version: '7.1.4' });
+      if (p === '/wp/v2/big') return send(200, { data: 'x'.repeat(30 * 1024 * 1024) });
+      if (p === '/cbmcp/v1/updates/list') return send(200, { plugins: [], themes: [] });
       if (p === '/wp/v2/posts' && req.method === 'GET') {
         return send(200, [{ id: 1, status: 'publish', title: { raw: `Kontakt ${name}` }, content: { raw: `<p>Schreib an office@${name}.at oder ruf an: +43 664 1234567</p>` }, link: `${base}/kontakt/` }], { 'x-wp-total': '1', 'x-wp-totalpages': '1' });
       }

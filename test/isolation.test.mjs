@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { startMockWordPress } from './mock-wordpress.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,8 +29,10 @@ let internal;
 let internalHits = 0;
 
 /** Tiny browser: cookie jar + manual redirects. */
+let browsers = 0;
 function browser() {
   const jar = new Map();
+  const ip = `203.0.113.${++browsers % 250}`; // own address, so the rate limits count per browser
   const store = (res) => {
     for (const c of res.headers.getSetCookie?.() ?? []) {
       const [pair] = c.split(';');
@@ -42,7 +45,7 @@ function browser() {
   return {
     jar,
     async req(url, opts = {}) {
-      const res = await fetch(url, { redirect: 'manual', ...opts, headers: { ...(opts.headers ?? {}), cookie: cookie() } });
+      const res = await fetch(url, { redirect: 'manual', ...opts, headers: { ...(opts.headers ?? {}), cookie: cookie(), 'x-forwarded-for': ip } });
       store(res);
       return res;
     },
@@ -292,6 +295,159 @@ test('calls are counted per site; unlimited unless the operator sets a limit', a
   assert.equal((await call(ctx.tokens.a, 'get_content', { id: 1 })).isError, false, 'other sites are not affected');
   await setLimit('abc');
   assert.equal((await call(ctx.tokens.b, 'get_content', { id: 1 })).isError, true, 'invalid input changes nothing');
+  await setLimit('');
+  assert.equal((await call(ctx.tokens.b, 'get_content', { id: 1 })).isError, false);
+});
+
+// ---------- security regressions (1.4.1) ----------
+
+async function oauthClient(redirect) {
+  const res = await fetch(`${SERVER}/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Claude', redirect_uris: [redirect], token_endpoint_auth_method: 'none' }),
+  });
+  return (await res.json()).client_id;
+}
+
+const sha = (v) => crypto.createHash('sha256').update(v).digest('base64url');
+
+test('an AI client gets access only after the user confirms it', async () => {
+  const redirect = 'https://client.example/callback';
+  const client_id = await oauthClient(redirect);
+  const verifier = 'v'.repeat(50);
+  const start = async (b) => {
+    const r = await b.form(`${SERVER}/oauth/sso`, { client_id, redirect_uri: redirect, code_challenge: sha(verifier), state: 'xyz', site: wpA.base });
+    return b.follow(r.headers.get('location'), 2);
+  };
+  // A foreign page can submit this form for a signed-in WordPress admin: nothing may be granted without a click.
+  const b = browser();
+  let res = await start(b);
+  assert.equal(res.status, 200, `no automatic redirect, got ${res.headers.get('location')}`);
+  let html = await res.text();
+  assert.match(html, /client\.example/);
+  assert.match(html, /Kunde Alpha/);
+  let ticket = html.match(/name="ticket" value="([^"]+)"/)[1];
+  // refused
+  res = await b.form(`${SERVER}/oauth/consent`, { ticket, decision: 'deny' });
+  let target = new URL(res.headers.get('location'));
+  assert.equal(target.searchParams.get('error'), 'access_denied');
+  assert.equal(target.searchParams.get('code'), null);
+  assert.equal((await b.form(`${SERVER}/oauth/consent`, { ticket, decision: 'allow' })).status, 400, 'a ticket works once');
+  // allowed
+  ticket = (await (await start(b)).text()).match(/name="ticket" value="([^"]+)"/)[1];
+  assert.equal((await browser().form(`${SERVER}/oauth/consent`, { ticket, decision: 'allow' })).status, 400, 'another browser cannot confirm');
+  res = await b.form(`${SERVER}/oauth/consent`, { ticket, decision: 'allow' });
+  target = new URL(res.headers.get('location'));
+  assert.equal(target.searchParams.get('state'), 'xyz');
+  const tok = await (await fetch(`${SERVER}/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', client_id, code: target.searchParams.get('code'), code_verifier: verifier, redirect_uri: redirect }),
+  })).json();
+  assert.equal(JSON.parse((await call(tok.access_token, 'list_sites')).text).sites[0].url, wpA.base);
+});
+
+test('a read request cannot be turned into a write', async () => {
+  const before = wpA.state.requests.length;
+  for (const [tool, args] of [
+    ['rest_request', { path: '/wp/v2/posts/1', query: { _method: 'DELETE' } }],
+    ['rest_request', { path: '/wp/v2/posts/1?_method=DELETE' }],
+    ['rest_request', { path: '/wp/v2/posts/1?%5Fmethod=DELETE' }],
+    ['rest_request', { path: '/wp/v2/posts/1?.method=DELETE' }], // PHP turns "." into "_"
+    ['rest_request', { path: '/wp/v2/posts/1', query: { ' _method': 'DELETE' } }],
+    ['rest_request', { path: '/wp/v2/posts?rest_route=/wp/v2/users' }],
+    ['list_content', { extra_query: { _method: 'POST' } }],
+    ['list_content', { namespace: 'wp/v2/posts/1?_method=DELETE&x=' }],
+    ['get_content', { namespace: 'wp/v2/posts/1?_method=DELETE#', id: 1 }],
+  ]) {
+    const r = await call(ctx.tokens.a, tool, args);
+    assert.ok(r.isError, `${tool} ${JSON.stringify(args)}: ${r.text.slice(0, 200)}`);
+  }
+  assert.deepEqual(wpA.state.requests.slice(before).filter((r) => !r.endsWith('/activity/log')), []);
+});
+
+test('protected routes cannot be reached through generic tools', async () => {
+  const before = wpA.state.requests.length;
+  for (const [tool, args] of [
+    ['rest_request', { method: 'POST', path: '/cbmcp/v1/files/write', body: { path: 'themes/x/a.php', content: '' } }],
+    ['rest_request', { path: '/cbmcp/v1/files/read?path=x' }],
+    ['rest_request', { path: '/%63bmcp/v1/files/read' }],
+    ['rest_request', { method: 'POST', path: '/batch/v1', body: { requests: [] } }],
+    ['create_content', { namespace: 'cbmcp/v1/files', type: 'write', fields: { path: 'x', content: '' } }],
+    ['create_content', { type: 'plugins', fields: { slug: 'x' } }],
+    ['create_content', { type: 'users', fields: { roles: ['administrator'] } }],
+    ['manage_term', { action: 'create', taxonomy: 'users', name: 'x' }],
+  ]) {
+    const r = await call(ctx.tokens.a, tool, args);
+    assert.doesNotMatch(r.text, /APPROVAL REQUIRED/, 'nobody is asked to approve it');
+    assert.ok(r.isError, `${tool} ${JSON.stringify(args)}: ${r.text.slice(0, 200)}`);
+  }
+  assert.deepEqual(wpA.state.requests.slice(before).filter((r) => !r.endsWith('/activity/log')), []);
+});
+
+test('the personal-data gate cannot be avoided by spelling the path differently', async () => {
+  for (const [tool, args] of [
+    ['rest_request', { path: '/wp/v2/%75sers' }],
+    ['rest_request', { path: '/wp/v2/%2575sers' }],
+    ['rest_request', { path: '//wp/v2/comments' }],
+    ['rest_request', { path: '/wp/v2/posts?%5Fembed=1' }],
+    ['list_content', { namespace: 'wp/v2/users', type: '1' }],
+    ['list_terms', { taxonomy: 'comments' }],
+  ]) assert.match((await call(ctx.tokens.a, tool, args)).text, /switched off/, `${tool} ${JSON.stringify(args)}`);
+});
+
+test('a site cannot register under the address of another site', async () => {
+  const evil = await startMockWordPress({ port: PORT + 4, name: 'evil', user: 'eve', password: 'eeee ffff gggg', serverUrl: SERVER, home: wpA.base.replace('127.0.0.1', '127.0.0.1.nip.example') });
+  try {
+    const html = await (await browser().form(`${SERVER}/connect/start`, { site: evil.base, code: ctx.codes.b })).text();
+    assert.ok(html.includes(`<strong>${evil.base}</strong>`), html);
+    assert.doesNotMatch(html, /nip\.example/);
+  } finally {
+    evil.server.close();
+  }
+});
+
+test('the return address must be a web address', async () => {
+  const html = await (await browser().form(`${SERVER}/connect/start`, { site: wpA.base, code: ctx.codes.a, return: 'javascript://127.0.0.1/%0aalert(1)' })).text();
+  assert.match(html, /Abbrechen/);
+  assert.doesNotMatch(html, /href="javascript:/);
+});
+
+test('oversized answers are refused', async () => {
+  const r = await call(ctx.tokens.b, 'rest_request', { path: '/wp/v2/big' });
+  assert.ok(r.isError, r.text.slice(0, 100));
+  assert.match(r.text, /too large/i);
+});
+
+test('the call limit cannot be avoided', async () => {
+  const usageOf = async () => Number((await (await owner.req(`${SERVER}/admin/all-sites`)).text()).split(wpB.base).at(-1).match(/heute (\d+)/)[1]);
+  const setLimit = async (limit) => owner.form(`${SERVER}/admin/all-sites/${ctx.sites.b}/limit`, { csrf: await ownerCsrf(), limit: String(limit) });
+  const used = await usageOf();
+
+  // parallel calls
+  await setLimit(used + 2);
+  const res = await Promise.all(Array.from({ length: 8 }, () => call(ctx.tokens.b, 'get_content', { id: 1 })));
+  assert.equal(res.filter((r) => !r.isError).length, 2);
+  assert.equal(await usageOf(), used + 2);
+
+  // empty site id, all_sites
+  assert.match((await call(ctx.tokens.b, 'get_content', { site: '', id: 1 })).text, /Daily call limit/);
+  assert.match((await call(ctx.tokens.b, 'manage_updates', { site: 'x', all_sites: true })).text, /Daily call limit/);
+
+  // no approval is asked for (or used up) when the limit is reached
+  assert.match((await call(ctx.tokens.b, 'delete_content', { id: 1, force: true })).text, /Daily call limit/);
+  await setLimit(used + 3);
+  assert.match((await call(ctx.tokens.b, 'delete_content', { id: 1, force: true })).text, /APPROVAL REQUIRED/);
+  assert.equal(await usageOf(), used + 2, 'a call waiting for approval is not counted');
+  await setLimit(used + 2);
+
+  // disconnect and connect again
+  const { b, html } = await customerPortal(wpB);
+  await b.form(`${SERVER}/admin/sites/${ctx.sites.b}/delete`, { csrf: csrfOf(html) });
+  assert.equal((await connectWithCode(ctx.codes.b, wpB, 'bert', 'dddd eeee ffff')).status, 303);
+  ctx.sites.b = JSON.parse((await call(ctx.tokens.b, 'list_sites')).text).sites[0].id;
+  assert.match((await call(ctx.tokens.b, 'get_content', { id: 1 })).text, /Daily call limit/);
   await setLimit('');
   assert.equal((await call(ctx.tokens.b, 'get_content', { id: 1 })).isError, false);
 });
