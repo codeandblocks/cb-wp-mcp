@@ -572,7 +572,14 @@ ${
 <div class="field"><label for="url">Adresse der WordPress-Seite</label><input id="url" type="url" name="url" placeholder="https://deine-seite.at" required></div>
 <div class="field"><label for="name">Name (optional)</label><input id="name" type="text" name="name"></div>
 <button class="primary">Weiter zu WordPress</button>
-<p class="muted small">Du bestätigst die Verbindung in WordPress als Administrator. WordPress erstellt dabei ein Anwendungspasswort, das verschlüsselt auf diesem Server gespeichert wird. Alternativ verbindest du die Seite direkt im Plugin „Code &amp; Blocks MCP Bridge“ mit dem Verbindungscode unten.</p></form></div>
+<p class="muted small">Du bestätigst die Verbindung in WordPress als Administrator. WordPress erstellt dabei ein Anwendungspasswort, das verschlüsselt auf diesem Server gespeichert wird. Alternativ verbindest du die Seite direkt im Plugin „Code &amp; Blocks MCP Bridge“ mit dem Verbindungscode unten.</p></form>
+<details><summary>Anwendungspasswort selbst eintragen</summary>
+<p class="muted small">Für Seiten, auf denen die Weiterleitung zu WordPress nicht klappt. Das Passwort erstellst du in WordPress unter Benutzer → Profil → Anwendungspasswörter. Nenne es „${esc(APP_PASSWORD_NAME)}“, dann kann der Server es beim Trennen wieder widerrufen. Das normale WordPress-Passwort funktioniert hier nicht.</p>
+<form method="post" action="/admin/sites/manual" autocomplete="off">${csrfField(req)}
+<div class="field"><label for="murl">Adresse der WordPress-Seite</label><input id="murl" type="url" name="url" placeholder="https://deine-seite.at" required></div>
+<div class="field"><label for="muser">WordPress-Benutzername</label><input id="muser" type="text" name="user" autocomplete="off" required></div>
+<div class="field"><label for="mpw">Anwendungspasswort</label><input id="mpw" type="password" name="password" autocomplete="new-password" required></div>
+<button>Prüfen und verbinden</button></form></details></div>
 ${codeCard(req)}
 <div class="card"><h2>Verbundene Seiten</h2>${
           sites.length
@@ -629,6 +636,37 @@ ${w.codeHint ? `<form method="post" action="/admin/sites/code/off">${csrfField(r
     await startConnect(req, res, String(req.body.url ?? ''), String(req.body.name ?? '').trim() || undefined, typeof req.body.return === 'string' ? req.body.return : undefined);
   });
 
+  /** Credentials are verified: tell the plugin and write the logs. */
+  const siteConnected = async (req: Request, id: string, st: { url: string; restBase?: string }, user: string, password: string) => {
+    const s = session(req)!;
+    await confirmToBridge(st.url, user, password, st.restBase, ws.getWorkspace(s.workspaceId)?.name ?? '');
+    activity.record({ site: id, tool: 'connect_site', kind: 'change', status: 'ok', summary: `Seite verbunden (${user})`, source: 'ui' });
+    activity.logAccess({ workspaceId: s.workspaceId, actor: s.actor, action: 'seite_verbunden', ip: req.ip, detail: st.url });
+  };
+
+  // Limits password guessing against WordPress sites through this server.
+  const manualLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false, message: 'Zu viele Versuche. Bitte in 15 Minuten erneut versuchen.' });
+
+  // Application password typed in by the user. It is theirs, so a failed attempt does not revoke it.
+  r.post('/sites/manual', manualLimiter, async (req, res) => {
+    if (ws.isReadOnly()) return back(res, '/admin/sites', 'Im Nur-Lesen-Modus können keine Seiten verbunden werden.', 'err');
+    const s = session(req)!;
+    const user = String(req.body.user ?? '').trim();
+    const password = String(req.body.password ?? '').replace(/\s+/g, '');
+    if (!user || !password) return back(res, '/admin/sites', 'Bitte Benutzername und Anwendungspasswort angeben.', 'err');
+    try {
+      const d = await discover(String(req.body.url ?? '').trim());
+      const other = ws.siteByUrl(d.url);
+      if (other && other.workspaceId !== s.workspaceId) return back(res, '/admin/sites', 'Diese Seite ist bereits mit einem anderen Konto verbunden.', 'err');
+      const warn = await verifyCredentials(d.url, user, password, d.restBase);
+      const id = ws.upsertSite(s.workspaceId, { url: d.url, user, appPassword: password, name: d.name, restBase: d.restBase });
+      await siteConnected(req, id, d, user, password);
+      back(res, `/admin/sites/${id}`, `Verbunden. ${warn}`.trim(), warn ? 'warn' : 'ok');
+    } catch (e) {
+      back(res, '/admin/sites', (e as Error).message, 'err');
+    }
+  });
+
   // Plugin 1.2 button (logged-in flow)
   r.get('/connect', (req, res) => {
     const site = typeof req.query.site === 'string' ? req.query.site : '';
@@ -662,9 +700,7 @@ ${w.codeHint ? `<form method="post" action="/admin/sites/code/off">${csrfField(r
       console.warn(`[connect] failed for ${new URL(st.url).hostname}: ${(e as Error).message}${revoked ? ' (issued password revoked)' : ''}`);
       return back(res, '/admin/sites', (e as Error).message, 'err');
     }
-    await confirmToBridge(st.url, user, password, st.restBase, ws.getWorkspace(s.workspaceId)?.name ?? '');
-    activity.record({ site: id, tool: 'connect_site', kind: 'change', status: 'ok', summary: `Seite verbunden (${user})`, source: 'ui' });
-    activity.logAccess({ workspaceId: s.workspaceId, actor: s.actor, action: 'seite_verbunden', ip: req.ip, detail: st.url });
+    await siteConnected(req, id, st, user, password);
     if (st.returnUrl) {
       const u = new URL(st.returnUrl);
       u.searchParams.set('cbmcp_connected', '1');

@@ -512,6 +512,57 @@ test('operator view of a customer area is read-only', async () => {
   assert.doesNotMatch(settings, /owner-sneak/);
 });
 
+async function newCustomer(name) {
+  const html = await (await owner.form(`${SERVER}/admin/customers`, { csrf: await ownerCsrf(), name })).text();
+  return { code: html.match(/<code id="code">([^<]+)<\/code>/)[1], ws: html.match(/ID <code>([^<]+)<\/code>/)[1] };
+}
+
+async function customerSitePost(wp, data) {
+  const { b, html } = await customerPortal(wp);
+  const res = await b.form(`${SERVER}/admin/sites/manual`, { csrf: csrfOf(html), ...data });
+  return decodeURIComponent(res.headers.get('location') ?? '');
+}
+
+test('a host that strips Authorization works with plugin 1.3.3 and is explained without it', async () => {
+  const [plain, bridged] = await Promise.all([
+    startMockWordPress({ port: PORT + 4, name: 'strip', user: 'sam', password: 'gggg hhhh', serverUrl: SERVER, stripAuth: true }),
+    startMockWordPress({ port: PORT + 5, name: 'strip2', user: 'sam', password: 'gggg hhhh', serverUrl: SERVER, stripAuth: true, bridge133: true }),
+  ]);
+  try {
+    const { ws, code } = await newCustomer('Kunde Strip');
+    let to = new URL((await connectWithCode(code, plain, 'sam', 'gggg hhhh')).headers.get('location'));
+    assert.match(to.searchParams.get('cbmcp_error') ?? '', /kommen bei WordPress nicht an.*1\.3\.3/s);
+    to = new URL((await connectWithCode(code, bridged, 'sam', 'gggg hhhh')).headers.get('location'));
+    assert.equal(to.searchParams.get('cbmcp_connected'), '1');
+    assert.equal(bridged.state.link?.server, SERVER);
+    await owner.form(`${SERVER}/admin/customers/${ws}/delete`, { csrf: await ownerCsrf(), confirm: 'Kunde Strip' });
+  } finally {
+    plain.server.close();
+    bridged.server.close();
+  }
+});
+
+test('a site can be connected with an application password typed in by the user', async () => {
+  const extra = await startMockWordPress({ port: PORT + 6, name: 'manual', user: 'mia', password: 'iiii jjjj', serverUrl: SERVER });
+  try {
+    assert.match(await customerSitePost(wpA, { url: extra.base, user: 'mia', password: 'falsch' }), /schlägt fehl|nicht an/);
+    assert.equal(extra.state.revoked, 0, 'the password of the user is never revoked after a failed attempt');
+    const to = await customerSitePost(wpA, { url: extra.base, user: 'mia', password: 'iiii jjjj' });
+    assert.match(to, /Verbunden/);
+    const id = to.match(/\/admin\/sites\/([^?]+)/)[1];
+    const sites = JSON.parse((await call(ctx.tokens.a, 'list_sites')).text).sites.map((x) => x.id);
+    assert.ok(sites.includes(id));
+    const { b, html } = await customerPortal(wpA);
+    await b.form(`${SERVER}/admin/sites/${id}/delete`, { csrf: csrfOf(html) });
+  } finally {
+    extra.server.close();
+  }
+});
+
+test('a typed-in password cannot take over a site of another customer', async () => {
+  assert.match(await customerSitePost(wpA, { url: wpB.base, user: 'bert', password: 'dddd eeee ffff' }), /anderen Konto/);
+});
+
 test('wrong connection code is rejected', async () => {
   const res = await browser().form(`${SERVER}/connect/start`, { site: wpA.base, code: 'CBX-AAAA-BBBB-CCCC' });
   assert.equal(res.status, 401);

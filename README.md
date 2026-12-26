@@ -148,7 +148,7 @@ Die Seite **Sicherheit** in der Oberfläche zeigt, ob der Schlüssel noch im Vol
 
 ## Fehlerbehebung
 
-**401 „rest_not_logged_in“:** Manche Apache-Hoster entfernen den `Authorization`-Header. In der `.htaccess` oberhalb von `# BEGIN WordPress`: `SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1`
+**401 „rest_not_logged_in“:** Manche Hoster entfernen den `Authorization`-Header. Mit Plugin ab 1.3.3 und Server ab 1.4.2 ist nichts weiter nötig. Ohne Plugin auf Apache in der `.htaccess` oberhalb von `# BEGIN WordPress` ergänzen: `SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1`
 
 **„Anwendungspasswörter sind deaktiviert“:** Ein Sicherheits- oder 2FA-Plugin blockiert sie. Dort erlauben.
 

@@ -2,6 +2,15 @@
 
 Code & Blocks WordPress MCP · Code & Blocks by Marijan
 
+## 1.4.2
+
+Verbinden klappt auch bei Hostern, die Zugangsdaten entfernen. Plugin 1.3.3.
+
+- **Verbinden ohne `.htaccess`-Änderung:** Manche Hoster entfernen den `Authorization`-Header, WordPress meldet dann „Du bist derzeit nicht angemeldet“. Der Server schickt die Zugangsdaten zusätzlich in einem eigenen Header, den das Plugin ab 1.3.3 liest. WordPress prüft das Anwendungspasswort wie bisher.
+- **Klare Fehlermeldung:** Kommen die Zugangsdaten nicht an, sagt die Meldung, was zu tun ist.
+- **Anwendungspasswort selbst eintragen:** Im Portal unter Seiten, falls die Weiterleitung zu WordPress nicht klappt.
+- **Tests:** 67.
+
 ## 1.4.1
 
 Sicherheitsupdate nach Code-Review und Security-Audit. Plugin bleibt bei 1.3.2.

@@ -5,7 +5,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 
-export function startMockWordPress({ port, name, user, password, serverUrl, internalUrl, home }) {
+export function startMockWordPress({ port, name, user, password, serverUrl, internalUrl, home, stripAuth, bridge133 }) {
   const auth = 'Basic ' + Buffer.from(`${user}:${password.replace(/\s/g, '')}`).toString('base64');
   const state = { requests: [], revoked: 0, writes: [], activity: [], link: null, ssoCodes: new Map(), appPasswords: [{ uuid: 'u1', app_id: '6f1c3c2e-6c2b-4e43-9d8f-2a9c0b5d7e11', name: 'Code & Blocks MCP', created: '2026-01-01T00:00:00' }] };
   const base = `http://127.0.0.1:${port}`;
@@ -14,6 +14,11 @@ export function startMockWordPress({ port, name, user, password, serverUrl, inte
     req.on('data', (c) => (body += c));
     req.on('end', () => {
       const u = new URL(req.url, base);
+      // a host that removes Authorization before PHP runs; the plugin 1.3.3 reads the copy
+      if (stripAuth) {
+        delete req.headers.authorization;
+        if (bridge133 && req.headers['x-cbmcp-authorization']) req.headers.authorization = req.headers['x-cbmcp-authorization'];
+      }
       const send = (status, data, headers = {}) => {
         res.writeHead(status, { 'content-type': 'application/json', ...headers });
         res.end(JSON.stringify(data));

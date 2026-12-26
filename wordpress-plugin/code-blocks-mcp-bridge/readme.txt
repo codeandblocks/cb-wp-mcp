@@ -4,7 +4,7 @@ Tags: mcp, ai, claude, rest-api, developer
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.3.2
+Stable tag: 1.3.3
 License: GPLv2 or later
 
 Companion plugin for the self-hosted Code & Blocks WordPress MCP server.
@@ -35,7 +35,7 @@ Connects WordPress to your self-hosted Code & Blocks WordPress MCP server and ad
 * Duplicate a page as draft (incl. builder data) and apply the reviewed copy back, with backup
 * Time-limited preview links for drafts and inactive themes (no login needed)
 
-All endpoints require the manage_options capability. Authentication happens through WordPress Application Passwords.
+All endpoints require the manage_options capability. Authentication happens through WordPress Application Passwords, also on hosts that remove the Authorization header.
 
 Optional constants in wp-config.php:
 

@@ -11,7 +11,7 @@ import { config } from './config.js';
 import { USER_AGENT, guardedFetch, readText } from './net.js';
 import { webUrl } from './text.js';
 import { siteKey } from './workspaces.js';
-import { WPClient } from './wp.js';
+import { WPClient, WPError } from './wp.js';
 
 export const APP_PASSWORD_NAME = 'Code & Blocks MCP';
 export const APP_PASSWORD_ID = '6f1c3c2e-6c2b-4e43-9d8f-2a9c0b5d7e11';
@@ -76,6 +76,12 @@ export async function verifyCredentials(url: string, user: string, password: str
     if (!me?.capabilities?.manage_options) return 'Hinweis: Dieser Benutzer ist kein Administrator. Plugins, Themes, Dateien und Einstellungen sind damit nicht möglich.';
     return '';
   } catch (e) {
+    // WordPress saw no credentials at all (wrong ones give another code).
+    if (e instanceof WPError && e.code === 'rest_not_logged_in') {
+      throw new Error(
+        'Die Zugangsdaten kommen bei WordPress nicht an, der Webserver der Seite entfernt sie. Bitte auf der Seite das Plugin „Code & Blocks MCP Bridge“ ab Version 1.3.3 installieren und aktivieren, dann erneut verbinden. Ohne Plugin hilft in der .htaccess oberhalb von „# BEGIN WordPress“ die Zeile: SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1',
+      );
+    }
     throw new Error(`Zugangsdaten erhalten, aber die Anmeldung an der REST API schlägt fehl: ${(e as Error).message}`);
   }
 }

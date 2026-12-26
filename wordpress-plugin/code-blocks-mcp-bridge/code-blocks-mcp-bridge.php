@@ -3,7 +3,7 @@
  * Plugin Name:       Code & Blocks MCP Bridge
  * Plugin URI:        https://github.com/
  * Description:       Verbindet WordPress mit einem Code & Blocks MCP-Server: Verbindung per Code, Anmeldung am Portal mit WordPress, Dateien, Page-Builder- und SEO-Felder, Snippets, Backups, Aktivitätsprotokoll, Live-Hinweise und Updates. Nur für Administratoren.
- * Version:           1.3.2
+ * Version:           1.3.3
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Code & Blocks by Marijan
@@ -23,8 +23,28 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CBMCP_VERSION', '1.3.2' );
+define( 'CBMCP_VERSION', '1.3.3' );
 define( 'CBMCP_FILE', __FILE__ );
+
+/**
+ * Some hosts remove the Authorization header before PHP runs. The MCP server
+ * sends the same value in a second header. It is only used when WordPress got
+ * no credentials; WordPress core then checks the application password as usual.
+ */
+function cbmcp_restore_authorization() {
+	if ( ! empty( $_SERVER['PHP_AUTH_USER'] ) || ! empty( $_SERVER['HTTP_AUTHORIZATION'] ) || empty( $_SERVER['HTTP_X_CBMCP_AUTHORIZATION'] ) ) {
+		return;
+	}
+	if ( ! preg_match( '/^Basic\s+([A-Za-z0-9+\/=]+)$/i', trim( (string) $_SERVER['HTTP_X_CBMCP_AUTHORIZATION'] ), $m ) ) { // phpcs:ignore
+		return;
+	}
+	$pair = explode( ':', (string) base64_decode( $m[1], true ), 2 ); // phpcs:ignore
+	if ( 2 !== count( $pair ) || '' === $pair[0] ) {
+		return;
+	}
+	list( $_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW'] ) = $pair;
+}
+cbmcp_restore_authorization();
 
 require_once __DIR__ . '/includes/class-cbmcp-settings.php';
 require_once __DIR__ . '/includes/class-cbmcp-activity.php';

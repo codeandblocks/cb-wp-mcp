@@ -74,6 +74,8 @@ export class WPClient {
   async request<T = any>(method: string, path: string, opts: RequestOptions = {}): Promise<WPResponse<T>> {
     const headers: Record<string, string> = {
       Authorization: this.auth,
+      // Some hosts remove Authorization before PHP runs. The bridge plugin (1.3.3+) reads this copy instead.
+      'X-CBMCP-Authorization': this.auth,
       Accept: 'application/json',
       'User-Agent': USER_AGENT,
     };
@@ -117,7 +119,7 @@ export class WPClient {
       const code = (data && typeof data === 'object' && data.code) || `http_${res.status}`;
       let message = (data && typeof data === 'object' && data.message) || `HTTP ${res.status} ${res.statusText}`;
       if (res.status === 401) {
-        message += ' – check WP user / Application Password. Some hosts strip the Authorization header (see README).';
+        message += ' – check WP user / Application Password. Some hosts strip the Authorization header: install the bridge plugin 1.3.3 or newer (see README).';
       }
       // Cloudflare (Bot Fight Mode, "Under Attack", WAF challenge) answers server requests with a browser check.
       if (res.headers.get('cf-mitigated') === 'challenge' || (typeof data === 'string' && /Just a moment\.\.\.|cf-chl|challenge-platform/i.test(data))) {
